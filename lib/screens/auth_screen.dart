@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:math' as math;
 
 import '../core/api/api_exception.dart';
@@ -106,14 +107,37 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
   // --- ЛОГИКА FASTAPI REST API (Через AuthRepository) ---
 
   Future<void> _startSignUp() async {
+    final email = emailController.text.trim();
     try {
-      await authRepository.preRegister(
-        emailController.text.trim(),
-        passwordController.text,
-      );
+      await authRepository.preRegister(email, passwordController.text);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('oakle_pending_registration_email', email);
       setState(() => currentStep = AuthStep.registerOTP);
     } catch (e) {
+      if (e is ApiException && e.isConflict) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('oakle_pending_registration_email', email);
+        setState(() => currentStep = AuthStep.registerOTP);
+        _showError(
+          'Для этой почты уже ожидается подтверждение. Введите код из письма или запросите новый.',
+        );
+        return;
+      }
       _showError(_extractErrorMessage(e));
+    }
+  }
+
+  Future<void> _openRegistrationDialog() async {
+    final prefs = await SharedPreferences.getInstance();
+    final pendingEmail = prefs.getString('oakle_pending_registration_email');
+    if (!mounted) return;
+    _clearInputs();
+    setState(() => isLogin = false);
+    if (pendingEmail != null && pendingEmail.isNotEmpty) {
+      emailController.text = pendingEmail;
+      _showAuthDialog(AuthStep.registerOTP);
+    } else {
+      _showAuthDialog(AuthStep.registerEmail);
     }
   }
 
@@ -123,6 +147,8 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
         emailController.text.trim(),
         otpController.text.trim(),
       );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('oakle_pending_registration_email');
       // API confirms the account but does not return a token. Log in before
       // sending the profile update, which requires an authenticated user.
       try {
@@ -344,6 +370,62 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
                                   Icons.vpn_key_outlined,
                                   isNum: true,
                                 ),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: TextButton(
+                                    onPressed: isLoading
+                                        ? null
+                                        : () async {
+                                            setDialogState(
+                                              () => isLoading = true,
+                                            );
+                                            try {
+                                              await authRepository
+                                                  .resendRegistrationCode(
+                                                    emailController.text.trim(),
+                                                  );
+                                              if (context.mounted) {
+                                                showOakleNotice(
+                                                  context,
+                                                  'Если код можно отправить повторно, письмо скоро придёт.',
+                                                );
+                                              }
+                                            } catch (error) {
+                                              _showError(
+                                                _extractErrorMessage(error),
+                                              );
+                                            } finally {
+                                              if (context.mounted) {
+                                                setDialogState(
+                                                  () => isLoading = false,
+                                                );
+                                              }
+                                            }
+                                          },
+                                    child: const Text('Отправить код ещё раз'),
+                                  ),
+                                ),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: TextButton(
+                                    onPressed: isLoading
+                                        ? null
+                                        : () async {
+                                            final prefs =
+                                                await SharedPreferences.getInstance();
+                                            await prefs.remove(
+                                              'oakle_pending_registration_email',
+                                            );
+                                            otpController.clear();
+                                            passwordController.clear();
+                                            setDialogState(
+                                              () => currentStep =
+                                                  AuthStep.registerEmail,
+                                            );
+                                          },
+                                    child: const Text('Изменить почту'),
+                                  ),
+                                ),
                               ],
                               if (currentStep == AuthStep.checkEmail)
                                 Padding(
@@ -559,9 +641,7 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
                           }),
                           const SizedBox(height: 20),
                           _buildMainButton("Регистрация", false, () {
-                            _clearInputs();
-                            setState(() => isLogin = false);
-                            _showAuthDialog(AuthStep.registerEmail);
+                            _openRegistrationDialog();
                           }),
                         ],
                       ),

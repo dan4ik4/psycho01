@@ -51,12 +51,19 @@ class SlotsRepository {
 
   /// Бронирование слота
   /// В случае конфликта (409) выбрасывает ApiException с isConflict == true
-  Future<void> bookSlot(String slotId, {String? requestId}) async {
+  Future<Map<String, dynamic>> bookSlot(
+    String slotId, {
+    String? requestId,
+  }) async {
     return apiGuard(() async {
-      await _apiClient.dio.post(
+      final response = await _apiClient.dio.post(
         '/slots/$slotId/book',
         data: {'request_id': requestId ?? const Uuid().v4()},
       );
+      if (response.data is! Map) {
+        throw const FormatException('Сервер не вернул данные бронирования');
+      }
+      return Map<String, dynamic>.from(response.data as Map);
     });
   }
 

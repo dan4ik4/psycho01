@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/api/api_client.dart';
 import '../../../core/api/api_exception.dart';
 import '../../../core/auth/token_storage.dart';
@@ -19,6 +20,14 @@ class AuthRepository {
         '/auth/preregister',
         data: {'email': email, 'password': password},
       );
+    } on DioException catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<void> resendRegistrationCode(String email) async {
+    try {
+      await _apiClient.dio.post('/auth/resend', data: {'email': email});
     } on DioException catch (e) {
       throw ApiException.fromDio(e);
     }
@@ -69,6 +78,8 @@ class AuthRepository {
         await _tokenStorage.saveToken(token);
       }
       final user = await _apiClient.dio.get('/users/me');
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('current_auth_email', email.trim().toLowerCase());
       return user.data?['is_psychologist'] == true ? 'specialist' : 'client';
     } on DioException catch (e) {
       throw ApiException.fromDio(e);

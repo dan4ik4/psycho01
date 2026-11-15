@@ -20,12 +20,14 @@ class HomeScreen extends StatefulWidget {
   final VoidCallback onOpenProfile;
   final ApiClient apiClient;
   final String displayName;
+  final String? userId;
   final bool isPsychologist;
 
   const HomeScreen({
     required this.onOpenProfile,
     required this.apiClient,
     this.displayName = 'Пользователь',
+    this.userId,
     this.isPsychologist = false,
     super.key,
   });
@@ -119,14 +121,26 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         fullName != widget.displayName) {
       fullName = widget.displayName;
     }
+    if (oldWidget.userId != widget.userId) {
+      notesByDate = {};
+      _loadAll();
+    }
   }
+
+  String? get _diaryStorageKey {
+    final id = widget.userId?.trim();
+    if (id == null || id.isEmpty) return null;
+    return 'local_diary_entries_$id';
+  }
+
   String _dateKey(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
   Future<void> _loadAll() async {
     setState(() => isLoading = true);
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString('local_diary_entries');
+    final key = _diaryStorageKey;
+    final saved = key == null ? null : prefs.getString(key);
     if (saved != null) {
       try {
         final decoded = jsonDecode(saved) as Map<String, dynamic>;
@@ -144,7 +158,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   Future<void> _loadBookedSessions() async {
     try {
-      final response = await widget.apiClient.dio.get('/slots/booked');
+      final response = await widget.apiClient.dio.get(
+        widget.isPsychologist ? '/slots/my' : '/slots/booked',
+      );
       if (response.data is! List) return;
       final visits = <String, List<Map<String, dynamic>>>{};
       for (final raw in response.data as List) {
@@ -153,7 +169,14 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         final event = Map<String, dynamic>.from(
           slot['latest_event'] as Map? ?? const {},
         );
-        if (event['event_type']?.toString().toLowerCase() != 'booked') continue;
+        final status = (slot['status'] ?? event['event_type'])
+            ?.toString()
+            .toLowerCase();
+        if (widget.isPsychologist) {
+          if (status != 'booked' && status != 'reserved') continue;
+        } else if (status != 'booked') {
+          continue;
+        }
         final start = DateTime.tryParse(
           slot['start_at']?.toString() ?? '',
         )?.toLocal();
@@ -168,6 +191,16 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           'id': slot['id']?.toString() ?? '',
           'time': time,
           'psychologistId': slot['psychologist_id']?.toString() ?? '',
+          'status': status,
+          'patientName':
+              [
+                    (slot['patient'] as Map?)?['first_name'],
+                    (slot['patient'] as Map?)?['last_name'],
+                  ]
+                  .where(
+                    (part) => part != null && part.toString().trim().isNotEmpty,
+                  )
+                  .join(' '),
         });
       }
       if (mounted) setState(() => _bookedSessions = visits);
@@ -178,31 +211,46 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   Future<void> _persistNotes() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('local_diary_entries', jsonEncode(notesByDate));
+    final key = _diaryStorageKey;
+    if (key == null) return;
+    await prefs.setString(key, jsonEncode(notesByDate));
   }
 
   Future<void> _openUpcomingCall() async {
     try {
-      final response = await widget.apiClient.dio.get('/slots/booked');
+      final response = await widget.apiClient.dio.get(
+        widget.isPsychologist ? '/slots/my' : '/slots/booked',
+      );
+      final now = DateTime.now();
       final slots = (response.data as List)
           .map((item) => Map<String, dynamic>.from(item as Map))
           .toList();
-      final future =
-          slots
-              .where(
-                (slot) => DateTime.parse(
-                  slot['start_at'].toString(),
-                ).isAfter(DateTime.now()),
-              )
-              .toList()
-            ..sort(
-              (a, b) => DateTime.parse(
-                a['start_at'].toString(),
-              ).compareTo(DateTime.parse(b['start_at'].toString())),
+      final callable =
+          slots.where((slot) {
+            final event = Map<String, dynamic>.from(
+              slot['latest_event'] as Map? ?? const {},
             );
-      if (future.isEmpty) {
-        if (mounted)
-          showOakleNotice(context, 'У вас пока нет предстоящих записей.');
+            final status = (slot['status'] ?? event['event_type'])
+                ?.toString()
+                .toLowerCase();
+            if (status != 'booked') return false;
+            final start = DateTime.tryParse(slot['start_at']?.toString() ?? '');
+            final end = DateTime.tryParse(slot['end_at']?.toString() ?? '');
+            if (start == null || end == null) return false;
+            return !now.isBefore(start.subtract(const Duration(minutes: 5))) &&
+                !now.isAfter(end.add(const Duration(minutes: 5)));
+          }).toList()..sort(
+            (a, b) => DateTime.parse(
+              a['start_at'].toString(),
+            ).compareTo(DateTime.parse(b['start_at'].toString())),
+          );
+      if (callable.isEmpty) {
+        if (mounted) {
+          showOakleNotice(
+            context,
+            'Звонок появится за 5 минут до начала записи и будет доступен до 5 минут после окончания.',
+          );
+        }
         return;
       }
       if (!mounted) return;
@@ -210,7 +258,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         context,
         MaterialPageRoute(
           builder: (_) => CallScreen(
-            slotId: future.first['id'].toString(),
+            slotId: callable.first['id'].toString(),
             apiClient: widget.apiClient,
           ),
         ),

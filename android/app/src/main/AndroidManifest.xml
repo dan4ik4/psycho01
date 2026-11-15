@@ -40,6 +40,12 @@
                 <data android:scheme="oakle" android:host="reset-password" />
                 <data android:scheme="soulbuddy" android:host="reset-password" />
             </intent-filter>
+            <intent-filter android:autoVerify="true" android:label="Oakle password reset link">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="api.oakle.app" android:pathPrefix="/reset-password" />
+            </intent-filter>
         </activity>
 
         <meta-data

@@ -34,8 +34,9 @@ if (releaseBuildRequested) {
     }
 }
 android {
-    namespace = providers.gradleProperty("oakleApplicationId")
-        .orElse("com.example.god_save_this_shit_app").get()
+    // Keep namespace aligned with MainActivity's Kotlin package.
+    // applicationId can be changed independently for store publication.
+    namespace = "com.example.god_save_this_shit_app"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 

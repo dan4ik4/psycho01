@@ -99,6 +99,13 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
     _loadData();
   }
 
+  Widget _patientPlaceholder() => Container(
+    width: 45,
+    height: 45,
+    color: kAccentPurple.withOpacity(0.12),
+    child: const Icon(Icons.person_outline, color: kAccentPurple),
+  );
+
   Future<void> _loadData() async {
     final prefs = await SharedPreferences.getInstance();
     final templateStr = prefs.getString('doc_template');
@@ -143,48 +150,58 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
 
       final responses = await Future.wait([
         fetchList('/slots/my'),
-        fetchList('/slots/booked'),
         fetchList('/patient-assignments/incoming'),
         fetchList('/patient-assignments/active'),
       ]);
-      final bookedSlotIds = responses[1]
-          .whereType<Map>()
-          .map((slot) => slot['id']?.toString())
-          .whereType<String>()
-          .toSet();
       for (final raw in responses[0]) {
         final slot = Map<String, dynamic>.from(raw as Map);
-        // `/slots/my` contains all slots and doesn't distinguish availability.
-        // Exclude IDs returned by `/slots/booked` so booked appointments are
-        // never presented as open times in the psychologist's calendar.
-        if (bookedSlotIds.contains(slot['id']?.toString())) continue;
-        final start = DateTime.parse(slot['start_at'].toString()).toLocal();
-        final end = DateTime.parse(slot['end_at'].toString()).toLocal();
-        final date = _formatToYMD(start);
+        final event = Map<String, dynamic>.from(
+          slot['latest_event'] as Map? ?? const {},
+        );
+        final status = (slot['status'] ?? event['event_type'])
+            ?.toString()
+            .toLowerCase();
+        final start = DateTime.tryParse(slot['start_at']?.toString() ?? '');
+        final end = DateTime.tryParse(slot['end_at']?.toString() ?? '');
+        if (start == null || end == null) continue;
+        final localStart = start.toLocal();
+        final localEnd = end.toLocal();
+        final date = _formatToYMD(localStart);
         final label =
-            '${start.hour.toString().padLeft(2, '0')}:${start.minute.toString().padLeft(2, '0')} - ${end.hour.toString().padLeft(2, '0')}:${end.minute.toString().padLeft(2, '0')}';
-        nextSlots.putIfAbsent(date, () => []).add(label);
-        nextSlotIds['$date|$label'] = slot['id'].toString();
+            '${localStart.hour.toString().padLeft(2, '0')}:${localStart.minute.toString().padLeft(2, '0')} - ${localEnd.hour.toString().padLeft(2, '0')}:${localEnd.minute.toString().padLeft(2, '0')}';
+        if (status == 'free') {
+          if (localStart.isAfter(DateTime.now())) {
+            nextSlots.putIfAbsent(date, () => []).add(label);
+            nextSlotIds['$date|$label'] = slot['id'].toString();
+          }
+        } else if (status == 'booked' || status == 'reserved') {
+          final patient = Map<String, dynamic>.from(
+            slot['patient'] as Map? ?? const {},
+          );
+          final name = [patient['first_name'], patient['last_name']]
+              .where(
+                (part) => part != null && part.toString().trim().isNotEmpty,
+              )
+              .join(' ');
+          nextBookedVisits.putIfAbsent(date, () => []).add({
+            'id': slot['id']?.toString() ?? '',
+            'time': label,
+            'patientName': name.isEmpty ? 'Пациент' : name,
+            'client': name.isEmpty ? 'Пациент' : name,
+            'topic': status == 'reserved'
+                ? 'Ожидает подтверждения'
+                : 'Консультация',
+            'image': patient['avatar_url']?.toString(),
+            'status': status,
+          });
+        }
       }
       for (final raw in responses[1]) {
-        final slot = Map<String, dynamic>.from(raw as Map);
-        final start = DateTime.parse(slot['start_at'].toString()).toLocal();
-        final date = _formatToYMD(start);
-        final end = DateTime.parse(slot['end_at'].toString()).toLocal();
-        final label =
-            '${start.hour.toString().padLeft(2, '0')}:${start.minute.toString().padLeft(2, '0')} - ${end.hour.toString().padLeft(2, '0')}:${end.minute.toString().padLeft(2, '0')}';
-        nextBookedVisits.putIfAbsent(date, () => []).add({
-          'id': slot['id'],
-          'time': label,
-          'patientName': 'Запись',
-        });
-      }
-      for (final raw in responses[2]) {
         nextIncoming.add(
           _assignmentUiModel(Map<String, dynamic>.from(raw as Map)),
         );
       }
-      for (final raw in responses[3]) {
+      for (final raw in responses[2]) {
         nextActive.add(
           _assignmentUiModel(Map<String, dynamic>.from(raw as Map)),
         );
@@ -1155,6 +1172,9 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
       return;
     }
     var hasPlan = false;
+    String? latestVersionId;
+    String? planEventType;
+    String? existingPatientRecommendations;
     try {
       final response = await widget.apiClient.dio.get(
         '/ai/care-plans/$assignmentId/psychologist',
@@ -1165,6 +1185,13 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
       );
       aiInstructions.text =
           latestVersion['instructions_for_ai']?.toString() ?? '';
+      latestVersionId = latestVersion['id']?.toString();
+      existingPatientRecommendations = latestVersion['patient_recommendations']
+          ?.toString();
+      final latestEvent = payload['latest_event'];
+      planEventType = latestEvent is Map
+          ? latestEvent['event_type']?.toString().toLowerCase()
+          : null;
       hasPlan = true;
     } catch (error) {
       if (error is! DioException || error.response?.statusCode != 404) {
@@ -1287,7 +1314,11 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
                             if (hasPlan) {
                               final response = await widget.apiClient.dio.post(
                                 '/ai/care-plans/$assignmentId/versions',
-                                data: {'instructions_for_ai': instructions},
+                                data: {
+                                  'instructions_for_ai': instructions,
+                                  'patient_recommendations':
+                                      existingPatientRecommendations,
+                                },
                               );
                               version = Map<String, dynamic>.from(
                                 response.data as Map,
@@ -1298,6 +1329,7 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
                                 data: {
                                   'assignment_id': assignmentId,
                                   'instructions_for_ai': instructions,
+                                  'patient_recommendations': null,
                                 },
                               );
                               final planResponse = Map<String, dynamic>.from(
@@ -1318,6 +1350,8 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
                               '/ai/care-plans/$assignmentId/activate',
                               data: {'version_id': versionId},
                             );
+                            latestVersionId = versionId;
+                            planEventType = 'activated';
                             if (!mounted || !ctx.mounted) return;
                             didClose = true;
                             Navigator.pop(ctx);
@@ -1363,6 +1397,155 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
                               ),
                       ),
                     ),
+                    if (hasPlan && planEventType != 'completed') ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          if (planEventType == 'activated')
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: isSaving
+                                    ? null
+                                    : () async {
+                                        setModalState(() => isSaving = true);
+                                        try {
+                                          await widget.apiClient.dio.post(
+                                            '/ai/care-plans/$assignmentId/pause',
+                                            data: const <String, dynamic>{},
+                                          );
+                                          planEventType = 'paused';
+                                          if (ctx.mounted) {
+                                            setModalState(
+                                              () => isSaving = false,
+                                            );
+                                            showOakleNotice(
+                                              ctx,
+                                              'План приостановлен',
+                                            );
+                                          }
+                                        } catch (error) {
+                                          if (ctx.mounted) {
+                                            setModalState(
+                                              () => isSaving = false,
+                                            );
+                                            showOakleNotice(
+                                              ctx,
+                                              friendlyApiError(error),
+                                              isError: true,
+                                            );
+                                          }
+                                        }
+                                      },
+                                icon: const Icon(Icons.pause),
+                                label: const Text('Пауза'),
+                              ),
+                            ),
+                          if (planEventType == 'paused' &&
+                              latestVersionId != null)
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: isSaving
+                                    ? null
+                                    : () async {
+                                        setModalState(() => isSaving = true);
+                                        try {
+                                          await widget.apiClient.dio.post(
+                                            '/ai/care-plans/$assignmentId/activate',
+                                            data: {
+                                              'version_id': latestVersionId,
+                                            },
+                                          );
+                                          planEventType = 'activated';
+                                          if (ctx.mounted) {
+                                            setModalState(
+                                              () => isSaving = false,
+                                            );
+                                            showOakleNotice(
+                                              ctx,
+                                              'План снова активен',
+                                            );
+                                          }
+                                        } catch (error) {
+                                          if (ctx.mounted) {
+                                            setModalState(
+                                              () => isSaving = false,
+                                            );
+                                            showOakleNotice(
+                                              ctx,
+                                              friendlyApiError(error),
+                                              isError: true,
+                                            );
+                                          }
+                                        }
+                                      },
+                                icon: const Icon(Icons.play_arrow),
+                                label: const Text('Возобновить'),
+                              ),
+                            ),
+                          if (planEventType == 'activated' ||
+                              planEventType == 'paused')
+                            const SizedBox(width: 8),
+                          Expanded(
+                            child: TextButton.icon(
+                              onPressed: isSaving
+                                  ? null
+                                  : () async {
+                                      final confirmed = await showDialog<bool>(
+                                        context: ctx,
+                                        builder: (dialogContext) => AlertDialog(
+                                          title: const Text('Завершить план?'),
+                                          content: const Text(
+                                            'После завершения план перестанет использоваться в чатах с ИИ.',
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () => Navigator.pop(
+                                                dialogContext,
+                                                false,
+                                              ),
+                                              child: const Text('Отмена'),
+                                            ),
+                                            FilledButton(
+                                              onPressed: () => Navigator.pop(
+                                                dialogContext,
+                                                true,
+                                              ),
+                                              child: const Text('Завершить'),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                      if (confirmed != true || !ctx.mounted)
+                                        return;
+                                      setModalState(() => isSaving = true);
+                                      try {
+                                        await widget.apiClient.dio.post(
+                                          '/ai/care-plans/$assignmentId/complete',
+                                          data: const <String, dynamic>{},
+                                        );
+                                        planEventType = 'completed';
+                                        if (ctx.mounted) {
+                                          setModalState(() => isSaving = false);
+                                          showOakleNotice(ctx, 'План завершён');
+                                        }
+                                      } catch (error) {
+                                        if (ctx.mounted) {
+                                          setModalState(() => isSaving = false);
+                                          showOakleNotice(
+                                            ctx,
+                                            friendlyApiError(error),
+                                            isError: true,
+                                          );
+                                        }
+                                      }
+                                    },
+                              icon: const Icon(Icons.check_circle_outline),
+                              label: const Text('Завершить'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -2315,12 +2498,19 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
                                           borderRadius: BorderRadius.circular(
                                             12,
                                           ),
-                                          child: Image.network(
-                                            b['image'],
-                                            width: 45,
-                                            height: 45,
-                                            fit: BoxFit.cover,
-                                          ),
+                                          child:
+                                              b['image'] is String &&
+                                                  (b['image'] as String)
+                                                      .isNotEmpty
+                                              ? Image.network(
+                                                  b['image'] as String,
+                                                  width: 45,
+                                                  height: 45,
+                                                  fit: BoxFit.cover,
+                                                  errorBuilder: (_, __, ___) =>
+                                                      _patientPlaceholder(),
+                                                )
+                                              : _patientPlaceholder(),
                                         ),
                                         const SizedBox(width: 15),
                                         Expanded(

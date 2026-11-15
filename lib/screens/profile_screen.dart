@@ -34,7 +34,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String _email = '';
   String _userId = '';
   String? _photoPath;
+  String? _photoUrl;
   String? _error;
+  bool _isUploadingPhoto = false;
 
   @override
   void initState() {
@@ -59,6 +61,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _email = user['email']?.toString() ?? '';
         _userId = userId;
         _photoPath = prefs.getString('psychologist_photo_$userId');
+        _photoUrl = user['avatar_url']?.toString();
         _specialization.text = psychologist['specialization']?.toString() ?? '';
         _licenseNumber.text = psychologist['license_number']?.toString() ?? '';
         _bio.text = psychologist['bio']?.toString() ?? '';
@@ -83,10 +86,54 @@ class _ProfileScreenState extends State<ProfileScreen> {
       maxWidth: 1200,
     );
     if (selected == null || !mounted) return;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('psychologist_photo_$_userId', selected.path);
-    setState(() => _photoPath = selected.path);
-    showOakleNotice(context, 'Фото выбрано на этом устройстве');
+    setState(() => _isUploadingPhoto = true);
+    try {
+      final uploaded = await _repository.uploadPsychologistPhoto(selected.path);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('psychologist_photo_$_userId');
+      final url = uploaded['avatar_url']?.toString();
+      if (!mounted) return;
+      setState(() {
+        _photoPath = null;
+        _photoUrl = (url == null || url.isEmpty) ? null : url;
+      });
+      showOakleNotice(context, 'Фото профиля обновлено');
+    } catch (error) {
+      if (!mounted) return;
+      showOakleNotice(
+        context,
+        friendlyApiError(
+          error,
+          fallback:
+              'Не удалось загрузить фото. Проверьте формат и повторите попытку.',
+        ),
+        isError: true,
+      );
+    } finally {
+      if (mounted) setState(() => _isUploadingPhoto = false);
+    }
+  }
+
+  Future<void> _deletePhoto() async {
+    setState(() => _isUploadingPhoto = true);
+    try {
+      await _repository.deletePsychologistPhoto();
+      if (!mounted) return;
+      setState(() {
+        _photoUrl = null;
+        _photoPath = null;
+      });
+      showOakleNotice(context, 'Фото профиля удалено');
+    } catch (error) {
+      if (!mounted) return;
+      showOakleNotice(
+        context,
+        friendlyApiError(error, fallback: 'Не удалось удалить фото.'),
+        isError: true,
+      );
+    } finally {
+      if (mounted) setState(() => _isUploadingPhoto = false);
+    }
   }
 
   Future<void> _saveProfile() async {
@@ -175,30 +222,42 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         CircleAvatar(
                           radius: 46,
                           backgroundColor: const Color(0xFFE8E4F7),
-                          backgroundImage:
-                              _photoPath != null &&
-                                  File(_photoPath!).existsSync()
-                              ? FileImage(File(_photoPath!))
+                          backgroundImage: _photoUrl != null
+                              ? NetworkImage(_photoUrl!)
+                              : _photoPath != null &&
+                                    File(_photoPath!).existsSync()
+                              ? FileImage(File(_photoPath!)) as ImageProvider
                               : null,
                           child:
-                              _photoPath == null ||
-                                  !File(_photoPath!).existsSync()
+                              _photoUrl == null &&
+                                  (_photoPath == null ||
+                                      !File(_photoPath!).existsSync())
                               ? const Icon(Icons.person_outline, size: 42)
                               : null,
                         ),
                         TextButton.icon(
-                          onPressed: _choosePhoto,
-                          icon: const Icon(Icons.edit_outlined),
-                          label: const Text('Добавить фото'),
-                        ),
-                        const Text(
-                          'Фото пока доступно только на этом устройстве: серверный API загрузки фото не опубликован.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: Color(0xFF706D8C),
-                            fontSize: 12,
+                          onPressed: _isUploadingPhoto ? null : _choosePhoto,
+                          icon: _isUploadingPhoto
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.edit_outlined),
+                          label: Text(
+                            _photoUrl == null
+                                ? 'Добавить фото'
+                                : 'Изменить фото',
                           ),
                         ),
+                        if (_photoUrl != null)
+                          TextButton.icon(
+                            onPressed: _isUploadingPhoto ? null : _deletePhoto,
+                            icon: const Icon(Icons.delete_outline),
+                            label: const Text('Удалить фото'),
+                          ),
                       ],
                     ),
                   ),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'dart:convert';
 import '../core/api/api_client.dart';
 import '../core/api/api_exception.dart';
@@ -533,7 +534,7 @@ class _SpecialistListScreenState extends State<SpecialistListScreen> {
     showDialog(
       context: context,
       builder: (context) {
-        int selectedStars = spec.rating.round();
+        int selectedStars = 0;
         return StatefulBuilder(
           builder: (context, setDialogState) {
             return AlertDialog(
@@ -582,32 +583,34 @@ class _SpecialistListScreenState extends State<SpecialistListScreen> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                   ),
-                  onPressed: () async {
-                    try {
-                      await widget.apiClient.dio.put(
-                        '/psychologists_rating/${spec.id}/rating',
-                        data: {'rating': selectedStars},
-                      );
-                      if (!context.mounted) return;
-                      Navigator.pop(context);
-                      await _loadData();
-                      if (mounted)
-                        ScaffoldMessenger.of(this.context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Спасибо за вашу оценку!'),
-                          ),
-                        );
-                    } catch (error) {
-                      if (context.mounted)
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              'Не удалось отправить оценку. ${_ratingFailureMessage(error)}',
-                            ),
-                          ),
-                        );
-                    }
-                  },
+                  onPressed: selectedStars == 0
+                      ? null
+                      : () async {
+                          try {
+                            await widget.apiClient.dio.put(
+                              '/psychologists_rating/${spec.id}/rating',
+                              data: {'rating': selectedStars},
+                            );
+                            if (!context.mounted) return;
+                            Navigator.pop(context);
+                            await _loadData();
+                            if (mounted)
+                              ScaffoldMessenger.of(this.context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Спасибо за вашу оценку!'),
+                                ),
+                              );
+                          } catch (error) {
+                            if (context.mounted)
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Не удалось отправить оценку. ${_ratingFailureMessage(error)}',
+                                  ),
+                                ),
+                              );
+                          }
+                        },
                   child: const Text(
                     "Оценить",
                     style: TextStyle(
@@ -752,11 +755,24 @@ class _SpecialistListScreenState extends State<SpecialistListScreen> {
                         ),
                       ),
                       onPressed: () async {
+                        final comment = commentCtrl.text.trim();
+                        if (comment.isEmpty || comment.length > 2000) {
+                          ScaffoldMessenger.of(ctx).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                comment.isEmpty
+                                    ? 'Напишите причину или выберите вариант.'
+                                    : 'Причина не должна превышать 2000 символов.',
+                              ),
+                            ),
+                          );
+                          return;
+                        }
                         if (isCancel) {
                           final updated = await _updateAssignmentStatus(
                             'none',
                             cancelOnServer: true,
-                            commentValue: 'Клиент отменил заявку',
+                            commentValue: comment,
                           );
                           if (updated && ctx.mounted) Navigator.pop(ctx);
                         } else {
@@ -773,7 +789,7 @@ class _SpecialistListScreenState extends State<SpecialistListScreen> {
                           final updated = await _updateAssignmentStatus(
                             'none',
                             cancelOnServer: true,
-                            commentValue: 'Клиент завершил работу',
+                            commentValue: comment,
                           );
                           if (!updated) return;
                           if (ctx.mounted) Navigator.pop(ctx);
@@ -1618,7 +1634,7 @@ class _SpecialistProfileScreenState extends State<SpecialistProfileScreen> {
     showDialog(
       context: context,
       builder: (context) {
-        int selectedStars = widget.specialist.rating.round();
+        int selectedStars = 0;
         return StatefulBuilder(
           builder: (context, setDialogState) {
             return AlertDialog(
@@ -1667,26 +1683,28 @@ class _SpecialistProfileScreenState extends State<SpecialistProfileScreen> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                   ),
-                  onPressed: () async {
-                    try {
-                      await widget.apiClient.dio.put(
-                        '/psychologists_rating/${widget.specialist.id}/rating',
-                        data: {'rating': selectedStars},
-                      );
-                      if (widget.onRatingUpdated != null)
-                        widget.onRatingUpdated!();
-                      if (context.mounted) Navigator.pop(context);
-                    } catch (error) {
-                      if (context.mounted)
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              'Не удалось отправить оценку. ${_ratingFailureMessage(error)}',
-                            ),
-                          ),
-                        );
-                    }
-                  },
+                  onPressed: selectedStars == 0
+                      ? null
+                      : () async {
+                          try {
+                            await widget.apiClient.dio.put(
+                              '/psychologists_rating/${widget.specialist.id}/rating',
+                              data: {'rating': selectedStars},
+                            );
+                            if (widget.onRatingUpdated != null)
+                              widget.onRatingUpdated!();
+                            if (context.mounted) Navigator.pop(context);
+                          } catch (error) {
+                            if (context.mounted)
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Не удалось отправить оценку. ${_ratingFailureMessage(error)}',
+                                  ),
+                                ),
+                              );
+                          }
+                        },
                   child: const Text(
                     "Оценить",
                     style: TextStyle(
@@ -2041,6 +2059,14 @@ class _BookingOverlayState extends State<_BookingOverlay> {
   String? _slotsError;
 
   Map<String, List<Map<String, dynamic>>> _bookedVisits = {};
+  bool _isBooking = false;
+  String? _pendingBookingId;
+  SlotModel? _pendingSlot;
+  bool _checkoutOpened = false;
+  static const bool _mockBookingPaymentsEnabled = bool.fromEnvironment(
+    'OAKLE_BILLING_TEST_MODE',
+    defaultValue: false,
+  );
 
   final List<String> _monthNames = [
     'Январь',
@@ -2111,6 +2137,139 @@ class _BookingOverlayState extends State<_BookingOverlay> {
       _calendarSlideDirection = delta > 0 ? 1 : -1;
       visibleMonth = DateTime(visibleMonth.year, visibleMonth.month + delta);
     });
+  }
+
+  Future<bool> _isConfirmedOnServer(String slotId) async {
+    final response = await widget.apiClient.dio.get('/slots/booked');
+    if (response.data is! List) return false;
+    for (final raw in response.data as List) {
+      if (raw is! Map) continue;
+      final slot = Map<String, dynamic>.from(raw);
+      final returnedId = (slot['id'] ?? slot['slot_id'])?.toString();
+      final latest = slot['latest_event'];
+      final eventType = latest is Map
+          ? latest['event_type']?.toString().toLowerCase()
+          : null;
+      if (returnedId == slotId &&
+          (slot['status']?.toString().toLowerCase() == 'booked' ||
+              eventType == 'booked')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _saveConfirmedBooking(SlotModel slot) async {
+    if (!await _isConfirmedOnServer(slot.id)) {
+      showOakleNotice(
+        context,
+        'Сервер ещё не подтвердил запись. Завершите оплату и проверьте статус.',
+        isError: true,
+      );
+      return;
+    }
+    final data = {
+      'specialist': widget.spec.name,
+      'date': _formatToYMD(slot.startTime),
+      'time': _timeLabel(slot),
+      'slot_id': slot.id,
+      'status': 'booked',
+    };
+    await _saveToCalendar(data);
+    await _loadExistingBookings();
+    widget.onConfirmed?.call(data);
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _continuePendingPayment() async {
+    final bookingId = _pendingBookingId;
+    final slot = _pendingSlot;
+    if (bookingId == null || slot == null) return;
+    setState(() => _isBooking = true);
+    try {
+      if (_mockBookingPaymentsEnabled) {
+        await widget.apiClient.dio.post(
+          '/billing/mock/bookings/$bookingId/pay',
+          data: const {'outcome': 'success'},
+        );
+        await _saveConfirmedBooking(slot);
+      } else if (!_checkoutOpened) {
+        final response = await widget.apiClient.dio.post(
+          '/billing/bookings/$bookingId/checkout',
+        );
+        final checkout = response.data is Map
+            ? Map<String, dynamic>.from(response.data as Map)
+            : <String, dynamic>{};
+        final url = (checkout['checkout_url'] ?? checkout['url'])?.toString();
+        final uri = url == null ? null : Uri.tryParse(url);
+        if (uri == null || !uri.hasScheme || !await launchUrl(uri)) {
+          showOakleNotice(
+            context,
+            'Резерв создан, но сервер не вернул ссылку оплаты. Запись пока не подтверждена.',
+            isError: true,
+          );
+          return;
+        }
+        _checkoutOpened = true;
+        showOakleNotice(
+          context,
+          'Завершите оплату, вернитесь в приложение и нажмите «Проверить оплату».',
+        );
+      } else if (await _isConfirmedOnServer(slot.id)) {
+        await _saveConfirmedBooking(slot);
+      } else {
+        _checkoutOpened = false;
+        showOakleNotice(
+          context,
+          'Сервер пока не подтвердил оплату. Попробуйте открыть оплату ещё раз.',
+          isError: true,
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        showOakleNotice(
+          context,
+          'Запись ещё не подтверждена. ${friendlyApiError(error)}',
+          isError: true,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBooking = false);
+    }
+  }
+
+  Future<void> _startBooking(SlotModel slot) async {
+    if (_isBooking) return;
+    setState(() => _isBooking = true);
+    try {
+      final booking = await _slotsRepository.bookSlot(slot.id);
+      final bookingId = (booking['id'] ?? booking['booking_id'])?.toString();
+      if (bookingId == null || bookingId.isEmpty) {
+        showOakleNotice(
+          context,
+          'Сервер принял запрос, но не вернул номер брони. Запись не подтверждена.',
+          isError: true,
+        );
+        await _loadAvailableSlots();
+        return;
+      }
+      setState(() {
+        _pendingBookingId = bookingId;
+        _pendingSlot = slot;
+        _checkoutOpened = false;
+      });
+      await _continuePendingPayment();
+    } catch (error) {
+      if (mounted) {
+        showOakleNotice(
+          context,
+          'Не удалось создать запись. ${friendlyApiError(error)}',
+          isError: true,
+        );
+      }
+    } finally {
+      if (mounted && _isBooking) setState(() => _isBooking = false);
+    }
   }
 
   Future<void> _loadExistingBookings() async {
@@ -2247,6 +2406,17 @@ class _BookingOverlayState extends State<_BookingOverlay> {
 
     if (widget.onConfirmed != null) {
       widget.onConfirmed!({'date': dateStr, 'action': 'cancel'});
+    }
+    try {
+      await Future.wait([_loadAvailableSlots(), _loadExistingBookings()]);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Запись отменена. Не удалось обновить календарь.'),
+          ),
+        );
+      }
     }
   }
 
@@ -2841,57 +3011,47 @@ class _BookingOverlayState extends State<_BookingOverlay> {
                   height: 60,
                   child: ElevatedButton(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: selectedTime != null
+                      backgroundColor:
+                          selectedTime != null || _pendingBookingId != null
                           ? kAccentPurple
                           : Colors.white10,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(20),
                       ),
                     ),
-                    onPressed: selectedTime != null
-                        ? () async {
+                    onPressed: _isBooking
+                        ? null
+                        : _pendingBookingId != null
+                        ? _continuePendingPayment
+                        : selectedTime != null
+                        ? () {
                             final selectedSlot = slotsForDate
                                 .where(
                                   (slot) => _timeLabel(slot) == selectedTime,
                                 )
                                 .first;
-                            try {
-                              await _slotsRepository.bookSlot(selectedSlot.id);
-                            } catch (error) {
-                              if (mounted)
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      'Не удалось записаться. ${friendlyApiError(error)}',
-                                    ),
-                                  ),
-                                );
-                              return;
-                            }
-                            final data = {
-                              'specialist': widget.spec.name,
-                              'date': _formatToYMD(_selectedDate!),
-                              'time': selectedTime,
-                              'slot_id': selectedSlot.id,
-                            };
-                            await _saveToCalendar(data);
-                            await _loadExistingBookings();
-                            if (widget.onConfirmed != null)
-                              widget.onConfirmed!(data);
-
-                            if (mounted) {
-                              Navigator.of(context).pop();
-                            }
+                            _startBooking(selectedSlot);
                           }
                         : null,
-                    child: const Text(
-                      "ПОДТВЕРДИТЬ",
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 18,
-                      ),
-                    ),
+                    child: _isBooking
+                        ? const SizedBox(
+                            width: 24,
+                            height: 24,
+                            child: CircularProgressIndicator(
+                              color: Colors.white,
+                              strokeWidth: 2,
+                            ),
+                          )
+                        : Text(
+                            _pendingBookingId != null
+                                ? 'ПРОВЕРИТЬ ОПЛАТУ'
+                                : 'ПОДТВЕРДИТЬ',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 18,
+                            ),
+                          ),
                   ),
                 ),
               ),

@@ -32,6 +32,10 @@ class _CallScreenState extends State<CallScreen> {
 
   RtcEngine? _engine;
   bool _joinedBackend = false;
+  bool _closing = false;
+  bool _engineInitialized = false;
+  int _callGeneration = 0;
+  final Set<RtcEngine> _releasedEngines = {};
 
   final Color accentPurple = const Color(0xFF7862D6);
   final Color deepPurple = const Color(0xFFB0A6E8);
@@ -43,21 +47,24 @@ class _CallScreenState extends State<CallScreen> {
     _startCallSession();
   }
 
+  bool _isCallActive(int generation) =>
+      mounted && !_closing && generation == _callGeneration;
+
   Future<void> _startCallSession() async {
+    final generation = ++_callGeneration;
     try {
       final statuses = await [
         Permission.microphone,
         Permission.camera,
       ].request();
+      if (!_isCallActive(generation)) return;
       if (statuses[Permission.microphone] != PermissionStatus.granted ||
           statuses[Permission.camera] != PermissionStatus.granted) {
-        if (mounted) {
-          setState(() {
-            _errorMessage =
-                "Для совершения звонка необходим доступ к камере и микрофону";
-            _isLoading = false;
-          });
-        }
+        setState(() {
+          _errorMessage =
+              "Для совершения звонка необходим доступ к камере и микрофону";
+          _isLoading = false;
+        });
         return;
       }
 
@@ -65,22 +72,30 @@ class _CallScreenState extends State<CallScreen> {
         '/calls/${widget.slotId}/join',
       );
       _joinedBackend = true;
+      if (!_isCallActive(generation)) {
+        await _leaveBackendIfNeeded();
+        return;
+      }
 
       final String fetchedAppId = response.data['app_id'];
       final String token = response.data['token'];
       final int uid = response.data['uid'] ?? 0;
       _channelName = response.data['room_id'];
 
-      await _initAgora(fetchedAppId, token, uid, _channelName!);
+      await _initAgora(fetchedAppId, token, uid, _channelName!, generation);
     } on ApiException catch (e) {
-      if (mounted) {
+      await _releaseEngineIfPresent();
+      await _leaveBackendIfNeeded();
+      if (_isCallActive(generation)) {
         setState(() {
           _errorMessage = e.message;
           _isLoading = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      await _releaseEngineIfPresent();
+      await _leaveBackendIfNeeded();
+      if (_isCallActive(generation)) {
         setState(() {
           _errorMessage = friendlyApiError(
             e,
@@ -98,39 +113,43 @@ class _CallScreenState extends State<CallScreen> {
     String token,
     int uid,
     String channelName,
+    int generation,
   ) async {
-    _engine = createAgoraRtcEngine();
-    await _engine!.initialize(
+    final engine = createAgoraRtcEngine();
+    _engine = engine;
+    await engine.initialize(
       RtcEngineContext(
         appId: appId,
         channelProfile: ChannelProfileType.channelProfileCommunication,
       ),
     );
+    _engineInitialized = true;
+    if (!_isCallActive(generation)) {
+      await _releaseRtcEngine(engine);
+      return;
+    }
 
-    _engine!.registerEventHandler(
+    engine.registerEventHandler(
       RtcEngineEventHandler(
         onJoinChannelSuccess: (RtcConnection connection, int elapsed) {
-          if (mounted) {
-            setState(() {
-              _localUserJoined = true;
-              _isLoading = false;
-              _callStartedAt ??= DateTime.now();
-            });
-            _callDurationTimer ??= Timer.periodic(const Duration(seconds: 1), (
-              _,
-            ) {
-              final startedAt = _callStartedAt;
-              if (!mounted || startedAt == null) return;
-              setState(
-                () => _callDuration = DateTime.now().difference(startedAt),
-              );
-            });
-          }
+          if (!_isCallActive(generation)) return;
+          setState(() {
+            _localUserJoined = true;
+            _isLoading = false;
+            _callStartedAt ??= DateTime.now();
+          });
+          _callDurationTimer ??= Timer.periodic(const Duration(seconds: 1), (
+            _,
+          ) {
+            final startedAt = _callStartedAt;
+            if (!_isCallActive(generation) || startedAt == null) return;
+            setState(
+              () => _callDuration = DateTime.now().difference(startedAt),
+            );
+          });
         },
         onUserJoined: (RtcConnection connection, int remoteUid, int elapsed) {
-          if (mounted) {
-            setState(() => _remoteUid = remoteUid);
-          }
+          if (_isCallActive(generation)) setState(() => _remoteUid = remoteUid);
         },
         onUserOffline:
             (
@@ -138,26 +157,34 @@ class _CallScreenState extends State<CallScreen> {
               int remoteUid,
               UserOfflineReasonType reason,
             ) {
-              if (mounted) {
-                setState(() => _remoteUid = null);
-              }
+              if (_isCallActive(generation)) setState(() => _remoteUid = null);
             },
         onLeaveChannel: (RtcConnection connection, RtcStats stats) {
-          if (mounted) {
-            setState(() {
-              _localUserJoined = false;
-              _remoteUid = null;
-            });
-          }
+          if (!_isCallActive(generation)) return;
+          setState(() {
+            _localUserJoined = false;
+            _remoteUid = null;
+          });
         },
       ),
     );
 
-    await _engine!.enableVideo();
-    await _engine!.startPreview();
-    await _engine!.setEnableSpeakerphone(_isSpeakerEnabled);
-
-    await _engine!.joinChannel(
+    await engine.enableVideo();
+    if (!_isCallActive(generation)) {
+      await _releaseRtcEngine(engine);
+      return;
+    }
+    await engine.startPreview();
+    if (!_isCallActive(generation)) {
+      await _releaseRtcEngine(engine);
+      return;
+    }
+    await engine.setEnableSpeakerphone(_isSpeakerEnabled);
+    if (!_isCallActive(generation)) {
+      await _releaseRtcEngine(engine);
+      return;
+    }
+    await engine.joinChannel(
       token: token,
       channelId: channelName,
       uid: uid,
@@ -210,26 +237,50 @@ class _CallScreenState extends State<CallScreen> {
 
   @override
   void dispose() {
+    _closing = true;
+    _callGeneration++;
     _callDurationTimer?.cancel();
     _disposeAgora();
     super.dispose();
   }
 
-  Future<void> _disposeAgora() async {
-    if (_engine != null) {
-      if (_localUserJoined) {
-        await _engine!.leaveChannel();
-      }
-      await _engine!.release();
+  Future<void> _leaveBackendIfNeeded() async {
+    if (!_joinedBackend) return;
+    _joinedBackend = false;
+    try {
+      await widget.apiClient.dio.post('/calls/${widget.slotId}/leave');
+    } catch (error) {
+      debugPrint('Ошибка при выходе из слота: $error');
     }
+  }
 
-    if (_joinedBackend) {
-      try {
-        await widget.apiClient.dio.post('/calls/${widget.slotId}/leave');
-      } catch (e) {
-        debugPrint('Ошибка при выходе из слота: $e');
-      }
+  Future<void> _releaseRtcEngine(RtcEngine engine) async {
+    if (!_releasedEngines.add(engine)) return;
+    if (identical(_engine, engine)) {
+      _engine = null;
+      _engineInitialized = false;
     }
+    try {
+      await engine.leaveChannel();
+    } catch (_) {}
+    try {
+      await engine.release();
+    } catch (error) {
+      debugPrint('Не удалось освободить RTC engine: $error');
+    }
+  }
+
+  Future<void> _releaseEngineIfPresent() async {
+    final engine = _engine;
+    if (engine != null) await _releaseRtcEngine(engine);
+  }
+
+  Future<void> _disposeAgora() async {
+    final engine = _engine;
+    if (engine != null && _engineInitialized) {
+      await _releaseRtcEngine(engine);
+    }
+    await _leaveBackendIfNeeded();
   }
 
   @override

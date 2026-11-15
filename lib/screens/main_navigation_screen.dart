@@ -40,6 +40,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
   String userName = "Пользователь";
   String userEmail = "";
+  String? userId;
   String userRole = "client";
   int userAge = 0;
   String assignedTherapist = "Не назначен";
@@ -68,8 +69,10 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   Future<void> _loadUserData() async {
     // Показываем последнее сохранённое имя сразу, не ожидая сетевого ответа.
     final prefs = await SharedPreferences.getInstance();
-    final cachedName = prefs.getString('profile_display_name');
-    final cachedEmail = prefs.getString('profile_email');
+    final cachedEmail = prefs.getString('current_auth_email')?.toLowerCase();
+    final cachedName = cachedEmail == null
+        ? null
+        : prefs.getString('profile_display_name_$cachedEmail');
     if (mounted && cachedName != null && cachedName.isNotEmpty) {
       setState(() {
         userName = cachedName;
@@ -94,13 +97,17 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         }
       }
       setState(() {
+        userId = data['id']?.toString();
         userEmail = data['email']?.toString() ?? '';
         userName = parts.isEmpty ? 'Пользователь' : parts;
         userRole = data['is_psychologist'] == true ? 'specialist' : 'client';
         userAge = age;
       });
-      await prefs.setString('profile_display_name', userName);
-      await prefs.setString('profile_email', userEmail);
+      final emailKey = userEmail.trim().toLowerCase();
+      if (emailKey.isNotEmpty) {
+        await prefs.setString('current_auth_email', emailKey);
+        await prefs.setString('profile_display_name_$emailKey', userName);
+      }
     } on DioException catch (e) {
       debugPrint("Ошибка загрузки профиля: ${e.message}");
       if (e.response?.statusCode == 401) {
@@ -172,6 +179,7 @@ Email аккаунта: $userEmail
         onOpenProfile: () => setState(() => isProfileOpen = true),
         apiClient: widget.apiClient,
         displayName: userName,
+        userId: userId,
         isPsychologist: userRole == 'specialist',
       ),
       ChatScreen(

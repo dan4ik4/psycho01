@@ -8,7 +8,8 @@ class BreathingScreen extends StatefulWidget {
   State<BreathingScreen> createState() => _BreathingScreenState();
 }
 
-class _BreathingScreenState extends State<BreathingScreen> with TickerProviderStateMixin {
+class _BreathingScreenState extends State<BreathingScreen>
+    with TickerProviderStateMixin {
   late AnimationController _animationController;
   late Animation<double> _scaleAnimation;
   late ConfettiController _confettiController;
@@ -16,7 +17,9 @@ class _BreathingScreenState extends State<BreathingScreen> with TickerProviderSt
   // Твоя неизменная палитра
   final Color deepPurple = const Color(0xFFB0A6E8);
   final Color accentPurple = const Color(0xFF7862D6);
-  final Color warmWhite = const Color(0xFFF6F8FD); // Ghost / Soft Lavender White
+  final Color warmWhite = const Color(
+    0xFFF6F8FD,
+  ); // Ghost / Soft Lavender White
   final Color textPrimary = const Color(0xFF323045);
   final Color textSecondary = const Color(0xFF706D8C);
   final Color weekendRed = const Color(0xFFFF8A80);
@@ -35,7 +38,9 @@ class _BreathingScreenState extends State<BreathingScreen> with TickerProviderSt
   @override
   void initState() {
     super.initState();
-    _confettiController = ConfettiController(duration: const Duration(seconds: 4));
+    _confettiController = ConfettiController(
+      duration: const Duration(seconds: 4),
+    );
     _animationController = AnimationController(vsync: this);
     _scaleAnimation = Tween<double>(begin: 1.0, end: 2.0).animate(
       CurvedAnimation(parent: _animationController, curve: Curves.easeInOut),
@@ -48,7 +53,9 @@ class _BreathingScreenState extends State<BreathingScreen> with TickerProviderSt
         Future.delayed(Duration(milliseconds: holdDuration), () {
           if (!mounted || !_isPlaying) return;
           setState(() => _instructionText = "Медленный выдох");
-          _animationController.duration = Duration(milliseconds: exhaleDuration);
+          _animationController.duration = Duration(
+            milliseconds: exhaleDuration,
+          );
           _animationController.reverse();
         });
       } else if (status == AnimationStatus.dismissed) {
@@ -59,7 +66,9 @@ class _BreathingScreenState extends State<BreathingScreen> with TickerProviderSt
             _currentCycle++;
             _instructionText = "Глубокий вдох";
           });
-          _animationController.duration = Duration(milliseconds: inhaleDuration);
+          _animationController.duration = Duration(
+            milliseconds: inhaleDuration,
+          );
           _animationController.forward();
         }
       }
@@ -119,7 +128,10 @@ class _BreathingScreenState extends State<BreathingScreen> with TickerProviderSt
             child: Padding(
               padding: const EdgeInsets.only(right: 20.0),
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   // ОТЗЕРКАЛЕНО: Плашка счетчика светлая полупрозрачная
                   color: warmWhite.withOpacity(0.3),
@@ -128,14 +140,14 @@ class _BreathingScreenState extends State<BreathingScreen> with TickerProviderSt
                 child: Text(
                   "$_currentCycle / $_totalCycles",
                   style: TextStyle(
-                      color: warmWhite,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16
+                    color: warmWhite,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
                   ),
                 ),
               ),
             ),
-          )
+          ),
         ],
       ),
       body: SafeArea(
@@ -202,7 +214,10 @@ class _BreathingScreenState extends State<BreathingScreen> with TickerProviderSt
                             shape: BoxShape.circle,
                             // Внешние кольца теперь светлые
                             color: warmWhite.withOpacity(0.1),
-                            border: Border.all(color: warmWhite.withOpacity(0.2), width: 2),
+                            border: Border.all(
+                              color: warmWhite.withOpacity(0.2),
+                              width: 2,
+                            ),
                           ),
                           child: Center(
                             child: Container(
@@ -214,10 +229,10 @@ class _BreathingScreenState extends State<BreathingScreen> with TickerProviderSt
                                 color: warmWhite,
                               ),
                               child: Icon(
-                                  _isFinished ? Icons.star : Icons.air,
-                                  // Иконка внутри стала фиолетовой для контраста
-                                  color: deepPurple,
-                                  size: 45
+                                _isFinished ? Icons.star : Icons.air,
+                                // Иконка внутри стала фиолетовой для контраста
+                                color: deepPurple,
+                                size: 45,
                               ),
                             ),
                           ),
@@ -234,28 +249,33 @@ class _BreathingScreenState extends State<BreathingScreen> with TickerProviderSt
                   child: GestureDetector(
                     onTap: _toggleBreathing,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 50, vertical: 18),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 50,
+                        vertical: 18,
+                      ),
                       decoration: BoxDecoration(
                         // ОТЗЕРКАЛЕНО: Основная кнопка теперь белая, кнопка стоп остается красной
-                          color: _isFinished
-                              ? warmWhite
-                              : (_isPlaying ? weekendRed : warmWhite),
-                          borderRadius: BorderRadius.circular(35),
-                          boxShadow: [
-                            BoxShadow(
-                                color: Colors.black.withOpacity(0.2),
-                                blurRadius: 20,
-                                offset: const Offset(0, 8)
-                            )
-                          ]
+                        color: _isFinished
+                            ? warmWhite
+                            : (_isPlaying ? weekendRed : warmWhite),
+                        borderRadius: BorderRadius.circular(35),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.2),
+                            blurRadius: 20,
+                            offset: const Offset(0, 8),
+                          ),
+                        ],
                       ),
                       child: Text(
-                        _isFinished ? "Заново" : (_isPlaying ? "Стоп" : "Начать"),
+                        _isFinished
+                            ? "Заново"
+                            : (_isPlaying ? "Стоп" : "Начать"),
                         style: TextStyle(
                           // ОТЗЕРКАЛЕНО: Текст на белой кнопке — фиолетовый
-                            color: _isPlaying ? warmWhite : accentPurple,
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold
+                          color: _isPlaying ? warmWhite : accentPurple,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
                         ),
                       ),
                     ),
