@@ -1166,15 +1166,16 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
 
   Future<void> _showTreatmentPlanDialog(Map<String, dynamic> client) async {
     final aiInstructions = TextEditingController();
+    final patientRecommendations = TextEditingController();
     final assignmentId = client['id']?.toString();
     if (assignmentId == null) {
       aiInstructions.dispose();
+      patientRecommendations.dispose();
       return;
     }
     var hasPlan = false;
     String? latestVersionId;
     String? planEventType;
-    String? existingPatientRecommendations;
     try {
       final response = await widget.apiClient.dio.get(
         '/ai/care-plans/$assignmentId/psychologist',
@@ -1186,8 +1187,8 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
       aiInstructions.text =
           latestVersion['instructions_for_ai']?.toString() ?? '';
       latestVersionId = latestVersion['id']?.toString();
-      existingPatientRecommendations = latestVersion['patient_recommendations']
-          ?.toString();
+      patientRecommendations.text =
+          latestVersion['patient_recommendations']?.toString() ?? '';
       final latestEvent = payload['latest_event'];
       planEventType = latestEvent is Map
           ? latestEvent['event_type']?.toString().toLowerCase()
@@ -1196,6 +1197,7 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
     } catch (error) {
       if (error is! DioException || error.response?.statusCode != 404) {
         aiInstructions.dispose();
+        patientRecommendations.dispose();
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
@@ -1214,6 +1216,7 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
     }
     if (!mounted) {
       aiInstructions.dispose();
+      patientRecommendations.dispose();
       return;
     }
     var isSaving = false;
@@ -1276,6 +1279,19 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
                       ),
                     ),
                     const SizedBox(height: 16),
+                    TextField(
+                      controller: patientRecommendations,
+                      minLines: 2,
+                      maxLines: 5,
+                      decoration: const InputDecoration(
+                        labelText: 'Рекомендации пациенту',
+                        helperText:
+                            'Пациент увидит этот текст после публикации.',
+                        helperMaxLines: 2,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
                     if (saveError != null) ...[
                       Container(
                         width: double.infinity,
@@ -1309,16 +1325,20 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
                             saveError = null;
                           });
                           final instructions = aiInstructions.text.trim();
+                          final recommendations = patientRecommendations.text
+                              .trim();
+                          final content = {
+                            'instructions_for_ai': instructions,
+                            'patient_recommendations': recommendations.isEmpty
+                                ? null
+                                : recommendations,
+                          };
                           try {
                             late Map<String, dynamic> version;
                             if (hasPlan) {
                               final response = await widget.apiClient.dio.post(
                                 '/ai/care-plans/$assignmentId/versions',
-                                data: {
-                                  'instructions_for_ai': instructions,
-                                  'patient_recommendations':
-                                      existingPatientRecommendations,
-                                },
+                                data: content,
                               );
                               version = Map<String, dynamic>.from(
                                 response.data as Map,
@@ -1328,8 +1348,7 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
                                 '/ai/care-plans',
                                 data: {
                                   'assignment_id': assignmentId,
-                                  'instructions_for_ai': instructions,
-                                  'patient_recommendations': null,
+                                  ...content,
                                 },
                               );
                               final planResponse = Map<String, dynamic>.from(
@@ -1555,6 +1574,7 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
       ),
     ).whenComplete(() {
       aiInstructions.dispose();
+      patientRecommendations.dispose();
     });
   }
 

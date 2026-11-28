@@ -5,6 +5,7 @@ import 'package:agora_rtc_engine/agora_rtc_engine.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../core/api/api_client.dart';
 import '../core/api/api_exception.dart';
+import '../features/calls/data/call_presence_reporter.dart';
 
 class CallScreen extends StatefulWidget {
   final String slotId;
@@ -19,6 +20,7 @@ class CallScreen extends StatefulWidget {
 class _CallScreenState extends State<CallScreen> {
   int? _remoteUid;
   bool _localUserJoined = false;
+  bool _reconnecting = false;
   bool _isLoading = true;
   String? _errorMessage;
   String? _channelName;
@@ -31,7 +33,7 @@ class _CallScreenState extends State<CallScreen> {
   Timer? _callDurationTimer;
 
   RtcEngine? _engine;
-  bool _joinedBackend = false;
+  CallPresenceReporter? _presence;
   bool _closing = false;
   bool _engineInitialized = false;
   int _callGeneration = 0;
@@ -71,10 +73,16 @@ class _CallScreenState extends State<CallScreen> {
       final response = await widget.apiClient.dio.post(
         '/calls/${widget.slotId}/join',
       );
-      _joinedBackend = true;
-      if (!_isCallActive(generation)) {
-        await _leaveBackendIfNeeded();
-        return;
+      if (!_isCallActive(generation)) return;
+
+      final bookingEventId =
+          response.data['presence_booking_event_id'] as String?;
+      if (bookingEventId != null) {
+        _presence = CallPresenceReporter(
+          dio: widget.apiClient.dio,
+          slotId: widget.slotId,
+          bookingEventId: bookingEventId,
+        );
       }
 
       final String fetchedAppId = response.data['app_id'];
@@ -85,7 +93,7 @@ class _CallScreenState extends State<CallScreen> {
       await _initAgora(fetchedAppId, token, uid, _channelName!, generation);
     } on ApiException catch (e) {
       await _releaseEngineIfPresent();
-      await _leaveBackendIfNeeded();
+      await _presence?.disconnected(connectionLost: true);
       if (_isCallActive(generation)) {
         setState(() {
           _errorMessage = e.message;
@@ -94,7 +102,7 @@ class _CallScreenState extends State<CallScreen> {
       }
     } catch (e) {
       await _releaseEngineIfPresent();
-      await _leaveBackendIfNeeded();
+      await _presence?.disconnected(connectionLost: true);
       if (_isCallActive(generation)) {
         setState(() {
           _errorMessage = friendlyApiError(
@@ -131,22 +139,29 @@ class _CallScreenState extends State<CallScreen> {
 
     engine.registerEventHandler(
       RtcEngineEventHandler(
-        onJoinChannelSuccess: (RtcConnection connection, int elapsed) {
+        onJoinChannelSuccess: (connection, elapsed) => _onRtcJoined(generation),
+        onRejoinChannelSuccess: (connection, elapsed) =>
+            _onRtcJoined(generation),
+        onConnectionStateChanged: (connection, state, reason) {
           if (!_isCallActive(generation)) return;
-          setState(() {
-            _localUserJoined = true;
-            _isLoading = false;
-            _callStartedAt ??= DateTime.now();
-          });
-          _callDurationTimer ??= Timer.periodic(const Duration(seconds: 1), (
-            _,
-          ) {
-            final startedAt = _callStartedAt;
-            if (!_isCallActive(generation) || startedAt == null) return;
-            setState(
-              () => _callDuration = DateTime.now().difference(startedAt),
-            );
-          });
+          if (state == ConnectionStateType.connectionStateFailed) {
+            unawaited(_presence?.disconnected(connectionLost: true));
+            setState(() {
+              _errorMessage = 'Не удалось подключиться к звонку.';
+              _isLoading = false;
+              _localUserJoined = false;
+              _reconnecting = false;
+              _remoteUid = null;
+            });
+          } else if (_localUserJoined &&
+              (state == ConnectionStateType.connectionStateReconnecting ||
+                  state == ConnectionStateType.connectionStateDisconnected)) {
+            unawaited(_presence?.disconnected(connectionLost: true));
+            setState(() {
+              _localUserJoined = false;
+              _reconnecting = true;
+            });
+          }
         },
         onUserJoined: (RtcConnection connection, int remoteUid, int elapsed) {
           if (_isCallActive(generation)) setState(() => _remoteUid = remoteUid);
@@ -161,8 +176,10 @@ class _CallScreenState extends State<CallScreen> {
             },
         onLeaveChannel: (RtcConnection connection, RtcStats stats) {
           if (!_isCallActive(generation)) return;
+          unawaited(_presence?.disconnected());
           setState(() {
             _localUserJoined = false;
+            _reconnecting = false;
             _remoteUid = null;
           });
         },
@@ -192,6 +209,23 @@ class _CallScreenState extends State<CallScreen> {
         clientRoleType: ClientRoleType.clientRoleBroadcaster,
       ),
     );
+  }
+
+  void _onRtcJoined(int generation) {
+    if (!_isCallActive(generation)) return;
+    _presence?.connected();
+    setState(() {
+      _localUserJoined = true;
+      _reconnecting = false;
+      _isLoading = false;
+      _errorMessage = null;
+      _callStartedAt ??= DateTime.now();
+    });
+    _callDurationTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      final startedAt = _callStartedAt;
+      if (!_isCallActive(generation) || startedAt == null) return;
+      setState(() => _callDuration = DateTime.now().difference(startedAt));
+    });
   }
 
   void _onToggleMute() {
@@ -240,18 +274,9 @@ class _CallScreenState extends State<CallScreen> {
     _closing = true;
     _callGeneration++;
     _callDurationTimer?.cancel();
+    unawaited(_presence?.disconnected());
     _disposeAgora();
     super.dispose();
-  }
-
-  Future<void> _leaveBackendIfNeeded() async {
-    if (!_joinedBackend) return;
-    _joinedBackend = false;
-    try {
-      await widget.apiClient.dio.post('/calls/${widget.slotId}/leave');
-    } catch (error) {
-      debugPrint('Ошибка при выходе из слота: $error');
-    }
   }
 
   Future<void> _releaseRtcEngine(RtcEngine engine) async {
@@ -280,7 +305,6 @@ class _CallScreenState extends State<CallScreen> {
     if (engine != null && _engineInitialized) {
       await _releaseRtcEngine(engine);
     }
-    await _leaveBackendIfNeeded();
   }
 
   @override
@@ -386,7 +410,7 @@ class _CallScreenState extends State<CallScreen> {
                           width: 8,
                           height: 8,
                           decoration: BoxDecoration(
-                            color: _remoteUid != null
+                            color: _remoteUid != null && !_reconnecting
                                 ? Colors.greenAccent
                                 : Colors.orangeAccent,
                             shape: BoxShape.circle,
@@ -394,10 +418,12 @@ class _CallScreenState extends State<CallScreen> {
                         ),
                         const SizedBox(width: 8),
                         Text(
-                          _remoteUid != null
+                          _reconnecting
+                              ? 'Переподключение…'
+                              : _remoteUid != null
                               ? 'На связи'
                               : _localUserJoined
-                              ? 'Ожидание специалиста'
+                              ? 'Ожидание собеседника'
                               : 'Соединение...',
                           style: TextStyle(
                             color: warmWhite,
@@ -432,7 +458,10 @@ class _CallScreenState extends State<CallScreen> {
   }
 
   Widget _buildRemoteVideo() {
-    if (_remoteUid != null && _engine != null && _channelName != null) {
+    if (!_reconnecting &&
+        _remoteUid != null &&
+        _engine != null &&
+        _channelName != null) {
       return AgoraVideoView(
         controller: VideoViewController.remote(
           rtcEngine: _engine!,
@@ -456,7 +485,9 @@ class _CallScreenState extends State<CallScreen> {
             ),
             const SizedBox(height: 24),
             Text(
-              "Ожидание подключения психолога...",
+              _reconnecting
+                  ? 'Восстанавливаем связь…'
+                  : 'Ожидание подключения…',
               style: TextStyle(
                 color: warmWhite,
                 fontSize: 16,
@@ -466,7 +497,9 @@ class _CallScreenState extends State<CallScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              "Сессия начнётся автоматически, как только специалист войдет в комнату",
+              _reconnecting
+                  ? 'После восстановления сети звонок продолжится.'
+                  : 'Сессия начнётся, как только собеседник войдёт в комнату.',
               style: TextStyle(color: warmWhite.withOpacity(0.5), fontSize: 13),
               textAlign: TextAlign.center,
             ),

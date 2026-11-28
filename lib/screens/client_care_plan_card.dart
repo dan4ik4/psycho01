@@ -19,7 +19,7 @@ class _ClientCarePlanCardState extends State<ClientCarePlanCard> {
   static const _muted = Color(0xFF706D8C);
 
   bool _loading = true;
-  bool _hasActiveAssignment = false;
+  bool _hasAssignment = false;
   bool _planMissing = false;
   String? _recommendations;
   String? _eventType;
@@ -35,7 +35,10 @@ class _ClientCarePlanCardState extends State<ClientCarePlanCard> {
     setState(() {
       _loading = true;
       _error = null;
-      _hasActiveAssignment = false;
+      _hasAssignment = false;
+      _planMissing = false;
+      _recommendations = null;
+      _eventType = null;
     });
     try {
       final assignmentResponse = await widget.apiClient.dio.get(
@@ -44,7 +47,7 @@ class _ClientCarePlanCardState extends State<ClientCarePlanCard> {
       if (assignmentResponse.data is! Map) {
         if (mounted) {
           setState(() {
-            _hasActiveAssignment = false;
+            _hasAssignment = false;
             _loading = false;
           });
         }
@@ -54,25 +57,13 @@ class _ClientCarePlanCardState extends State<ClientCarePlanCard> {
       final assignment = Map<String, dynamic>.from(
         assignmentResponse.data as Map,
       );
-      final latest = Map<String, dynamic>.from(
-        assignment['latest_event'] as Map? ?? const {},
-      );
-      if (latest['event_type']?.toString().toLowerCase() != 'accepted') {
-        if (mounted) {
-          setState(() {
-            _hasActiveAssignment = false;
-            _loading = false;
-          });
-        }
-        return;
-      }
-
       final assignmentId = assignment['id']?.toString();
       if (assignmentId == null || assignmentId.isEmpty) {
         throw const FormatException('Не найден номер работы с психологом');
       }
 
-      if (mounted) setState(() => _hasActiveAssignment = true);
+      if (!mounted) return;
+      setState(() => _hasAssignment = true);
       final response = await widget.apiClient.dio.get(
         '/ai/care-plans/$assignmentId/patient',
       );
@@ -86,17 +77,17 @@ class _ClientCarePlanCardState extends State<ClientCarePlanCard> {
       });
     } on DioException catch (error) {
       if (!mounted) return;
-      if (error.response?.statusCode == 404) {
+      final status = error.response?.statusCode;
+      if (_hasAssignment && (status == 404 || status == 409)) {
         setState(() {
-          _hasActiveAssignment = true;
           _planMissing = true;
           _loading = false;
         });
         return;
       }
       setState(() {
-        _error = error.response?.statusCode == 403
-            ? 'Не удалось открыть рекомендации. Попросите психолога проверить, что план активирован, и сообщите в поддержку приложения о проблеме с доступом.'
+        _error = status == 403
+            ? 'Не удалось открыть рекомендации для этого аккаунта.'
             : friendlyApiError(error);
         _loading = false;
       });
@@ -111,12 +102,14 @@ class _ClientCarePlanCardState extends State<ClientCarePlanCard> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading || !_hasActiveAssignment) return const SizedBox.shrink();
+    if (_loading || (!_hasAssignment && _error == null)) {
+      return const SizedBox.shrink();
+    }
 
     final message =
         _error ??
         (_planMissing
-            ? 'Психолог ещё не добавил рекомендации. Когда план будет активирован, он появится здесь.'
+            ? 'Рекомендации появятся здесь, когда психолог опубликует план.'
             : (_recommendations?.trim().isNotEmpty == true
                   ? _recommendations!.trim()
                   : 'Психолог пока не добавил рекомендации для вас.'));
