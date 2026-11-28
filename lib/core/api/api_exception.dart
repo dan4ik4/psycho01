@@ -7,6 +7,7 @@ class ApiException implements Exception {
     required this.kind,
     required this.message,
     this.statusCode,
+    this.code,
     this.fieldErrors = const {},
     this.retryAfter,
   });
@@ -14,6 +15,7 @@ class ApiException implements Exception {
   final ApiFailureKind kind;
   final String message;
   final int? statusCode;
+  final String? code;
   final Map<String, List<String>> fieldErrors;
   final Duration? retryAfter;
 
@@ -72,6 +74,7 @@ class ApiException implements Exception {
     final status = response?.statusCode;
     final fields = <String, List<String>>{};
     String? message;
+    String? code;
     Duration? retryAfter;
     final data = response?.data;
 
@@ -88,6 +91,7 @@ class ApiException implements Exception {
 
     if (data is Map) {
       final map = Map<String, dynamic>.from(data);
+      code = map['code']?.toString();
       final detail = map['detail'];
       if (detail is String) {
         message = detail;
@@ -107,6 +111,7 @@ class ApiException implements Exception {
         message = fields.values.expand((e) => e).join('; ');
       } else if (detail is Map) {
         final detailMap = Map<String, dynamic>.from(detail);
+        code ??= detailMap['code']?.toString();
         message =
             detailMap['reason']?.toString() ?? detailMap['code']?.toString();
       }
@@ -143,6 +148,7 @@ class ApiException implements Exception {
     return ApiException(
       kind: ApiFailureKind.http,
       statusCode: status,
+      code: code,
       message: (message == null || message.isEmpty) ? fallback : message,
       fieldErrors: fields,
       retryAfter: retryAfter,

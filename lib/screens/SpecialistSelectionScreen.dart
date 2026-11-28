@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:uuid/uuid.dart';
 import 'dart:convert';
 import '../core/api/api_client.dart';
 import '../core/api/api_exception.dart';
@@ -270,13 +271,11 @@ class _SpecialistListScreenState extends State<SpecialistListScreen> {
         final minPrice = double.tryParse(_minPriceController.text.trim());
         final maxPrice = double.tryParse(_maxPriceController.text.trim());
         if (minPrice != null &&
-            (s.priceUsdPerSession == null ||
-                s.priceUsdPerSession! < minPrice)) {
+            (s.priceUsdPerHour == null || s.priceUsdPerHour! < minPrice)) {
           return false;
         }
         if (maxPrice != null &&
-            (s.priceUsdPerSession == null ||
-                s.priceUsdPerSession! > maxPrice)) {
+            (s.priceUsdPerHour == null || s.priceUsdPerHour! > maxPrice)) {
           return false;
         }
         final minExperience = int.tryParse(
@@ -385,16 +384,14 @@ class _SpecialistListScreenState extends State<SpecialistListScreen> {
                   ),
                   const SizedBox(height: 25),
                   const Text(
-                    'Цена за сеанс, USD',
+                    'Цена за час, USD',
                     style: TextStyle(
                       color: kTextPrimary,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                   const SizedBox(height: 10),
-                  if (specialists.any(
-                    (item) => item.priceUsdPerSession != null,
-                  ))
+                  if (specialists.any((item) => item.priceUsdPerHour != null))
                     Row(
                       children: [
                         Expanded(
@@ -1039,7 +1036,7 @@ class _SpecialistListScreenState extends State<SpecialistListScreen> {
                             ],
                           ),
                           Text(
-                            doc.priceUsdPerSession == null
+                            doc.priceUsdPerHour == null
                                 ? 'Цена уточняется'
                                 : doc.price,
                             maxLines: 1,
@@ -1296,7 +1293,7 @@ class _SpecialistListScreenState extends State<SpecialistListScreen> {
                         ],
                       ),
                       Text(
-                        doc.priceUsdPerSession == null
+                        doc.priceUsdPerHour == null
                             ? 'Цена уточняется'
                             : doc.price,
                         maxLines: 1,
@@ -2047,7 +2044,12 @@ class _BookingOverlay extends StatefulWidget {
 class _BookingOverlayState extends State<_BookingOverlay> {
   DateTime visibleMonth = DateTime.now();
   DateTime? _selectedDate;
-  String? selectedTime;
+  SlotModel? _selectedSlot;
+  SlotQuote? _quote;
+  String? _quoteError;
+  bool _isLoadingQuote = false;
+  int _quoteRequest = 0;
+  String? _reservationRequestId;
   int _calendarSlideDirection = 0;
   final DateTime now = DateTime.now();
 
@@ -2132,6 +2134,44 @@ class _BookingOverlayState extends State<_BookingOverlay> {
             )
             .toList();
 
+  Future<void> _selectSlot(SlotModel? slot) async {
+    final request = ++_quoteRequest;
+    setState(() {
+      if (_selectedSlot?.id != slot?.id) _reservationRequestId = null;
+      _selectedSlot = slot;
+      _quote = null;
+      _quoteError = null;
+      _isLoadingQuote = slot != null;
+    });
+    if (slot == null) return;
+
+    try {
+      final quote = await _slotsRepository.fetchQuote(slot.id);
+      if (!mounted || request != _quoteRequest) return;
+      setState(() {
+        _quote = quote;
+        _isLoadingQuote = false;
+      });
+    } catch (error) {
+      if (!mounted || request != _quoteRequest) return;
+      setState(() {
+        _quoteError = switch (error) {
+          ApiException(code: 'rate_not_set') =>
+            'Психолог ещё не указал ставку.',
+          ApiException(code: 'pricing_not_configured') =>
+            'Расчёт цены пока недоступен.',
+          ApiException(code: 'invalid_price') =>
+            'Не удалось рассчитать цену для этого времени.',
+          _ => 'Не удалось узнать стоимость. ${friendlyApiError(error)}',
+        };
+        _isLoadingQuote = false;
+      });
+    }
+  }
+
+  bool get _hasMatchingPaymentMode =>
+      _quote?.testMode == _mockBookingPaymentsEnabled;
+
   void _changeMonth({required int delta}) {
     setState(() {
       _calendarSlideDirection = delta > 0 ? 1 : -1;
@@ -2160,7 +2200,9 @@ class _BookingOverlayState extends State<_BookingOverlay> {
   }
 
   Future<void> _saveConfirmedBooking(SlotModel slot) async {
-    if (!await _isConfirmedOnServer(slot.id)) {
+    final confirmed = await _isConfirmedOnServer(slot.id);
+    if (!mounted) return;
+    if (!confirmed) {
       showOakleNotice(
         context,
         'Сервер ещё не подтвердил запись. Завершите оплату и проверьте статус.',
@@ -2177,16 +2219,54 @@ class _BookingOverlayState extends State<_BookingOverlay> {
     };
     await _saveToCalendar(data);
     await _loadExistingBookings();
+    if (!mounted) return;
     widget.onConfirmed?.call(data);
-    if (mounted) Navigator.of(context).pop();
+    Navigator.of(context).pop();
   }
 
-  Future<void> _continuePendingPayment() async {
+  Future<void> _continuePendingPayment({
+    Map<String, dynamic>? initialBooking,
+  }) async {
     final bookingId = _pendingBookingId;
     final slot = _pendingSlot;
     if (bookingId == null || slot == null) return;
     setState(() => _isBooking = true);
     try {
+      final booking =
+          initialBooking ??
+          (await widget.apiClient.dio.get('/billing/bookings/$bookingId')).data;
+      if (!mounted) return;
+      if (booking is! Map) {
+        throw const FormatException('Сервер не вернул статус записи');
+      }
+      if (booking['status'] == 'confirmed') {
+        await _saveConfirmedBooking(slot);
+        return;
+      }
+      if (booking['status'] != 'pending') {
+        setState(() {
+          _pendingBookingId = null;
+          _pendingSlot = null;
+          _checkoutOpened = false;
+        });
+        await _selectSlot(null);
+        await _loadAvailableSlots();
+        if (!mounted) return;
+        showOakleNotice(
+          context,
+          'Резерв больше не действует. Выберите время заново.',
+          isError: true,
+        );
+        return;
+      }
+      final reservedQuote = SlotQuote.fromJson(booking['quote']);
+      if (_quote == null || !_quote!.matchesPrice(reservedQuote)) {
+        setState(() => _quote = reservedQuote);
+        showOakleNotice(context, 'Цена изменилась. Проверьте новую сумму.');
+        return;
+      }
+      if (!_hasMatchingPaymentMode) return;
+
       if (_mockBookingPaymentsEnabled) {
         await widget.apiClient.dio.post(
           '/billing/mock/bookings/$bookingId/pay',
@@ -2202,7 +2282,14 @@ class _BookingOverlayState extends State<_BookingOverlay> {
             : <String, dynamic>{};
         final url = (checkout['checkout_url'] ?? checkout['url'])?.toString();
         final uri = url == null ? null : Uri.tryParse(url);
-        if (uri == null || !uri.hasScheme || !await launchUrl(uri)) {
+        if (!mounted) return;
+        final launched =
+            uri != null &&
+            uri.scheme == 'https' &&
+            uri.host.isNotEmpty &&
+            await launchUrl(uri);
+        if (!mounted) return;
+        if (!launched) {
           showOakleNotice(
             context,
             'Резерв создан, но сервер не вернул ссылку оплаты. Запись пока не подтверждена.',
@@ -2215,8 +2302,6 @@ class _BookingOverlayState extends State<_BookingOverlay> {
           context,
           'Завершите оплату, вернитесь в приложение и нажмите «Проверить оплату».',
         );
-      } else if (await _isConfirmedOnServer(slot.id)) {
-        await _saveConfirmedBooking(slot);
       } else {
         _checkoutOpened = false;
         showOakleNotice(
@@ -2238,11 +2323,24 @@ class _BookingOverlayState extends State<_BookingOverlay> {
     }
   }
 
-  Future<void> _startBooking(SlotModel slot) async {
-    if (_isBooking) return;
+  Future<void> _startBooking() async {
+    final slot = _selectedSlot;
+    final quote = _quote;
+    if (_isBooking ||
+        slot == null ||
+        quote == null ||
+        !_hasMatchingPaymentMode) {
+      return;
+    }
+    final requestId = _reservationRequestId ??= const Uuid().v4();
     setState(() => _isBooking = true);
     try {
-      final booking = await _slotsRepository.bookSlot(slot.id);
+      final booking = await _slotsRepository.bookSlot(
+        slot.id,
+        expectedQuote: quote,
+        requestId: requestId,
+      );
+      if (!mounted) return;
       final bookingId = (booking['id'] ?? booking['booking_id'])?.toString();
       if (bookingId == null || bookingId.isEmpty) {
         showOakleNotice(
@@ -2258,9 +2356,18 @@ class _BookingOverlayState extends State<_BookingOverlay> {
         _pendingSlot = slot;
         _checkoutOpened = false;
       });
-      await _continuePendingPayment();
+      await _continuePendingPayment(initialBooking: booking);
     } catch (error) {
       if (mounted) {
+        if (error is ApiException && error.code == 'price_changed') {
+          _reservationRequestId = null;
+          showOakleNotice(
+            context,
+            'Цена изменилась. Проверьте новую сумму перед записью.',
+          );
+          await _selectSlot(slot);
+          return;
+        }
         showOakleNotice(
           context,
           'Не удалось создать запись. ${friendlyApiError(error)}',
@@ -2401,8 +2508,8 @@ class _BookingOverlayState extends State<_BookingOverlay> {
       if (_bookedVisits[dateStr]?.isEmpty ?? false) {
         _bookedVisits.remove(dateStr);
       }
-      selectedTime = null;
     });
+    if (_pendingBookingId == null) await _selectSlot(null);
 
     if (widget.onConfirmed != null) {
       widget.onConfirmed!({'date': dateStr, 'action': 'cancel'});
@@ -2533,22 +2640,14 @@ class _BookingOverlayState extends State<_BookingOverlay> {
             }
 
             return GestureDetector(
+              key: ValueKey('booking-day-${_formatToYMD(d)}'),
               onTap: () {
-                if (isOtherMonth) {
-                  setState(() => visibleMonth = DateTime(d.year, d.month));
-                  Future.delayed(
-                    const Duration(milliseconds: 150),
-                    () => setState(() {
-                      _selectedDate = d;
-                      selectedTime = null;
-                    }),
-                  );
-                } else {
-                  setState(() {
-                    _selectedDate = d;
-                    selectedTime = null;
-                  });
-                }
+                if (_isBooking || _pendingBookingId != null) return;
+                setState(() {
+                  if (isOtherMonth) visibleMonth = DateTime(d.year, d.month);
+                  _selectedDate = d;
+                });
+                _selectSlot(null);
               },
               child: Container(
                 margin: const EdgeInsets.all(4),
@@ -2588,14 +2687,14 @@ class _BookingOverlayState extends State<_BookingOverlay> {
     List<Map<String, dynamic>> currentBookings = selectedDateStr != null
         ? (_bookedVisits[selectedDateStr] ?? [])
         : [];
-    List<String> bookedTimes = currentBookings
-        .map((b) => b['time'].toString())
+    final bookedSlotIds = currentBookings
+        .map((booking) => booking['slot_id'])
+        .toSet();
+    final availableSlots = _slotsForSelectedDate()
+        .where((slot) => !bookedSlotIds.contains(slot.id))
         .toList();
-    final slotsForDate = _slotsForSelectedDate();
-    List<String> availableTimes = slotsForDate
-        .map(_timeLabel)
-        .where((t) => !bookedTimes.contains(t))
-        .toList();
+    final quote = _quote;
+    final canBook = !_isBooking && quote != null && _hasMatchingPaymentMode;
 
     return Scaffold(
       backgroundColor: kDeepPurple,
@@ -2608,7 +2707,7 @@ class _BookingOverlayState extends State<_BookingOverlay> {
                 children: [
                   IconButton(
                     icon: const Icon(Icons.close, color: kWarmWhite, size: 30),
-                    onPressed: () => Navigator.pop(context),
+                    onPressed: _isBooking ? null : () => Navigator.pop(context),
                   ),
                   const Expanded(
                     child: Text(
@@ -2939,7 +3038,7 @@ class _BookingOverlayState extends State<_BookingOverlay> {
                             child: const Text('Повторить'),
                           ),
                         ),
-                      ] else if (availableTimes.isNotEmpty) ...[
+                      ] else if (availableSlots.isNotEmpty) ...[
                         const Text(
                           "Доступное время",
                           style: TextStyle(
@@ -2960,28 +3059,31 @@ class _BookingOverlayState extends State<_BookingOverlay> {
                             alignment: WrapAlignment.center,
                             spacing: 12,
                             runSpacing: 12,
-                            children: availableTimes
+                            children: availableSlots
                                 .map(
-                                  (t) => ChoiceChip(
+                                  (slot) => ChoiceChip(
                                     label: Text(
-                                      t,
+                                      _timeLabel(slot),
                                       style: TextStyle(
-                                        color: selectedTime == t
+                                        color: _selectedSlot?.id == slot.id
                                             ? Colors.white
                                             : kTextPrimary,
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
-                                    selected: selectedTime == t,
+                                    selected: _selectedSlot?.id == slot.id,
                                     selectedColor: kAccentPurple,
                                     backgroundColor: kWarmWhite,
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 12,
                                       vertical: 8,
                                     ),
-                                    onSelected: (v) => setState(
-                                      () => selectedTime = v ? t : null,
-                                    ),
+                                    onSelected:
+                                        _isBooking || _pendingBookingId != null
+                                        ? null
+                                        : (selected) => _selectSlot(
+                                            selected ? slot : null,
+                                          ),
                                   ),
                                 )
                                 .toList(),
@@ -3003,6 +3105,40 @@ class _BookingOverlayState extends State<_BookingOverlay> {
                 ),
               ),
 
+            if (_selectedSlot != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                child: Column(
+                  children: [
+                    if (_isLoadingQuote)
+                      const Text('Рассчитываем стоимость сеанса…')
+                    else if (_quoteError != null) ...[
+                      Text(_quoteError!, textAlign: TextAlign.center),
+                      TextButton(
+                        onPressed: () => _selectSlot(_selectedSlot),
+                        child: const Text('Повторить расчёт'),
+                      ),
+                    ] else if (quote != null) ...[
+                      Text(
+                        'К оплате за сеанс · ${(quote.durationSeconds / 60).ceil()} мин · ${quote.formattedTotal}',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: kTextPrimary,
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      if (!_hasMatchingPaymentMode)
+                        const Text(
+                          'Режим оплаты этой сборки не совпадает с режимом сервера.',
+                          textAlign: TextAlign.center,
+                        )
+                      else if (quote.testMode)
+                        const Text('Тестовая запись. Списания не будет.'),
+                    ],
+                  ],
+                ),
+              ),
             if (_selectedDate != null)
               Padding(
                 padding: const EdgeInsets.all(20),
@@ -3011,28 +3147,16 @@ class _BookingOverlayState extends State<_BookingOverlay> {
                   height: 60,
                   child: ElevatedButton(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor:
-                          selectedTime != null || _pendingBookingId != null
-                          ? kAccentPurple
-                          : Colors.white10,
+                      backgroundColor: kAccentPurple,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(20),
                       ),
                     ),
-                    onPressed: _isBooking
+                    onPressed: !canBook
                         ? null
                         : _pendingBookingId != null
-                        ? _continuePendingPayment
-                        : selectedTime != null
-                        ? () {
-                            final selectedSlot = slotsForDate
-                                .where(
-                                  (slot) => _timeLabel(slot) == selectedTime,
-                                )
-                                .first;
-                            _startBooking(selectedSlot);
-                          }
-                        : null,
+                        ? () => _continuePendingPayment()
+                        : _startBooking,
                     child: _isBooking
                         ? const SizedBox(
                             width: 24,
@@ -3043,9 +3167,9 @@ class _BookingOverlayState extends State<_BookingOverlay> {
                             ),
                           )
                         : Text(
-                            _pendingBookingId != null
+                            _checkoutOpened
                                 ? 'ПРОВЕРИТЬ ОПЛАТУ'
-                                : 'ПОДТВЕРДИТЬ',
+                                : 'ПОДТВЕРДИТЬ ЗАПИСЬ',
                             style: TextStyle(
                               color: Colors.white,
                               fontWeight: FontWeight.bold,

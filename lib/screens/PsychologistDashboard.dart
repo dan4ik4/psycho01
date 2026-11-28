@@ -30,11 +30,10 @@ class PsychologistDashboard extends StatefulWidget {
 }
 
 class _PsychologistDashboardState extends State<PsychologistDashboard> {
-  double sessionPrice = 0.0;
+  int? _hourlyRateMinor;
   int sessionDurationMinutes = 60;
   String? _priceAccessMessage;
-  bool _priceLoaded = false;
-  bool _supportsSessionPrice = false;
+  bool _editingHourlyRate = false;
   bool _paymentsConnected = false;
   bool _paymentsTestMode = false;
   bool _openingPaymentSetup = false;
@@ -135,7 +134,7 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
     final nextIncoming = <Map<String, dynamic>>[];
     final nextActive = <Map<String, dynamic>>[];
     final failedLists = <String>[];
-    double nextPrice = sessionPrice;
+    int? nextRate = _hourlyRateMinor;
     try {
       Future<List<dynamic>> fetchList(String path) async {
         try {
@@ -206,43 +205,24 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
           _assignmentUiModel(Map<String, dynamic>.from(raw as Map)),
         );
       }
-      _priceLoaded = false;
-      _supportsSessionPrice = false;
       _paymentsConnected = false;
       _paymentsTestMode = false;
       try {
         final billing = await widget.apiClient.dio.get(
           '/billing/psychologist/me',
         );
-        if (billing.data is Map) {
-          _paymentsConnected = billing.data['connected'] == true;
-          _paymentsTestMode = billing.data['test_mode'] == true;
-          final currency =
-              (billing.data['currency'] ??
-                      billing.data['session_price_currency'])
-                  ?.toString()
-                  .toUpperCase();
-          if (currency == 'USD' && billing.data['session_price_minor'] is num) {
-            nextPrice =
-                (billing.data['session_price_minor'] as num).toDouble() / 100;
-            _priceLoaded = true;
-            _supportsSessionPrice = true;
-            _priceAccessMessage = null;
-          } else if (billing.data['hourly_net_minor'] is num) {
-            _supportsSessionPrice = false;
-            _priceAccessMessage =
-                'Сервер хранит цену за час, а приложению нужна цена за сеанс. Коллеге нужно добавить цену за сеанс в USD.';
-          } else {
-            _supportsSessionPrice = false;
-            _priceAccessMessage =
-                'Сервер пока не возвращает цену за сеанс в USD. Попросите коллегу обновить API.';
-          }
+        final data = billing.data;
+        if (data is! Map || data['currency'] != 'USD') {
+          throw const FormatException('Ожидалась почасовая ставка в USD');
         }
+        _paymentsConnected = data['connected'] == true;
+        _paymentsTestMode = data['test_mode'] == true;
+        nextRate = data['hourly_net_minor'] as int?;
+        _priceAccessMessage = null;
       } catch (error) {
-        _supportsSessionPrice = false;
         _paymentsConnected = false;
         _paymentsTestMode = false;
-        _priceAccessMessage = friendlyApiError(error);
+        _priceAccessMessage = 'Не удалось загрузить почасовую ставку.';
       }
     } catch (error) {
       if (mounted) {
@@ -260,7 +240,7 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
 
     if (!mounted) return;
     setState(() {
-      sessionPrice = nextPrice;
+      _hourlyRateMinor = nextRate;
       sessionDurationMinutes = prefs.getInt('doc_session_duration') ?? 60;
       _weeklyTemplate = nextTemplate;
       _availableSlots = nextSlots;
@@ -336,59 +316,35 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
     }
   }
 
-  Future<bool> _savePrice(double price) async {
-    if (!_supportsSessionPrice) {
-      showOakleNotice(
-        context,
-        _priceAccessMessage ??
-            'Сервер пока не поддерживает сохранение цены за сеанс в USD. Попросите коллегу обновить API.',
-        isError: true,
-      );
-      return false;
-    }
+  Future<void> _saveHourlyRate(int amountMinor) async {
     try {
-      final expectedMinor = (price * 100).round();
-      await widget.apiClient.dio.patch(
+      final response = await widget.apiClient.dio.patch(
         '/billing/psychologist/me',
-        data: {'session_price_minor': expectedMinor, 'currency': 'USD'},
+        data: {'hourly_net_minor': amountMinor},
       );
-      final verification = await widget.apiClient.dio.get(
-        '/billing/psychologist/me',
-      );
-      final saved = verification.data;
-      final savedCurrency = saved is Map
-          ? (saved['currency'] ?? saved['session_price_currency'])
-                ?.toString()
-                .toUpperCase()
-          : null;
-      if (savedCurrency != 'USD' ||
-          saved['session_price_minor'] != expectedMinor) {
-        throw const FormatException(
-          'Сервер не подтвердил сохранение цены в USD. Попросите администратора добавить валюту USD для цены.',
-        );
+      final saved = response.data;
+      if (saved is! Map ||
+          saved['currency'] != 'USD' ||
+          saved['hourly_net_minor'] != amountMinor) {
+        throw const FormatException('Сервер не подтвердил ставку в USD');
       }
-      if (!mounted) return false;
+      if (!mounted) return;
       setState(() {
-        sessionPrice = price;
-        _priceLoaded = true;
-        _supportsSessionPrice = true;
+        _hourlyRateMinor = amountMinor;
         _priceAccessMessage = null;
       });
-      showOakleNotice(context, 'Стоимость сохранена');
-      return true;
+      showOakleNotice(context, 'Почасовая ставка сохранена');
     } catch (error) {
       if (mounted) {
         showOakleNotice(
           context,
           friendlyApiError(
             error,
-            fallback:
-                'Не удалось сохранить цену. Проверьте доступ психолога к разделу оплаты.',
+            fallback: 'Не удалось сохранить почасовую ставку.',
           ),
           isError: true,
         );
       }
-      return false;
     }
   }
 
@@ -925,66 +881,84 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
     }
   }
 
-  void _showPriceEditor() {
-    if (!_supportsSessionPrice) {
-      showOakleNotice(
-        context,
-        _priceAccessMessage ??
-            'Сервер пока не поддерживает цену за сеанс в USD. Попросите коллегу обновить API.',
-        isError: true,
-      );
-      return;
-    }
-    TextEditingController controller = TextEditingController(
-      text: sessionPrice.toInt().toString(),
-    );
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: kWarmWhite,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text(
-          "Установить стоимость",
-          style: TextStyle(color: kTextPrimary, fontSize: 18),
-        ),
-        content: TextField(
-          controller: controller,
-          keyboardType: TextInputType.number,
-          style: const TextStyle(
-            color: kTextPrimary,
-            fontSize: 22,
-            fontWeight: FontWeight.bold,
+  Future<void> _showPriceEditor() async {
+    if (_editingHourlyRate) return;
+    _editingHourlyRate = true;
+    final formKey = GlobalKey<FormState>();
+    var rateText = _hourlyRateMinor == null
+        ? ''
+        : (_hourlyRateMinor! / 100).toStringAsFixed(2);
+    int? amountMinor;
+    try {
+      final selectedRate = await showDialog<int>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: kWarmWhite,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
           ),
-          decoration: const InputDecoration(suffixText: "\$"),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text(
-              "Отмена",
-              style: TextStyle(color: kTextSecondary),
+          title: const Text(
+            "Почасовая ставка",
+            style: TextStyle(color: kTextPrimary, fontSize: 18),
+          ),
+          content: Form(
+            key: formKey,
+            child: TextFormField(
+              initialValue: rateText,
+              onChanged: (value) => rateText = value,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Вы получаете за час',
+                suffixText: 'USD',
+              ),
+              validator: (value) {
+                final match = RegExp(
+                  r'^([0-9]{1,7})(?:[.,]([0-9]{1,2}))?$',
+                ).firstMatch(rateText.trim());
+                if (match == null) return 'Введите сумму с точностью до центов';
+                final dollars = int.parse(match.group(1)!);
+                final cents = int.parse(
+                  (match.group(2) ?? '').padRight(2, '0'),
+                );
+                amountMinor = dollars * 100 + cents;
+                if (amountMinor! <= 0 || amountMinor! > 100000000) {
+                  return 'Допустимая ставка от 0,01 до 1 000 000 USD';
+                }
+                return null;
+              },
             ),
           ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: kAccentPurple),
-            onPressed: () async {
-              final value = double.tryParse(controller.text.trim());
-              if (value == null || value <= 0) {
-                showOakleNotice(
-                  context,
-                  'Введите цену больше нуля',
-                  isError: true,
-                );
-                return;
-              }
-              final saved = await _savePrice(value);
-              if (saved && mounted && ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text("Сохранить", style: TextStyle(color: kWarmWhite)),
-          ),
-        ],
-      ),
-    );
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text(
+                "Отмена",
+                style: TextStyle(color: kTextSecondary),
+              ),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: kAccentPurple),
+              onPressed: () {
+                if (formKey.currentState!.validate()) {
+                  Navigator.pop(ctx, amountMinor);
+                }
+              },
+              child: const Text(
+                "Сохранить",
+                style: TextStyle(color: kWarmWhite),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (selectedRate != null && mounted) {
+        await _saveHourlyRate(selectedRate);
+      }
+    } finally {
+      _editingHourlyRate = false;
+    }
   }
 
   void _showRejectOrFinishDialog(Map<String, dynamic> req, bool isReject) {
@@ -2134,7 +2108,7 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
                                     SizedBox(width: 12),
                                     Expanded(
                                       child: Text(
-                                        "Стоимость сеанса",
+                                        "Почасовая ставка",
                                         maxLines: 2,
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
@@ -2151,9 +2125,9 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
                               Row(
                                 children: [
                                   Text(
-                                    _priceLoaded
-                                        ? "\$${sessionPrice.toStringAsFixed(2)} / сеанс"
-                                        : 'Не загружена',
+                                    _hourlyRateMinor != null
+                                        ? "\$${(_hourlyRateMinor! / 100).toStringAsFixed(2)} / час"
+                                        : 'Указать',
                                     style: const TextStyle(
                                       fontWeight: FontWeight.bold,
                                       color: kAccentPurple,
@@ -2172,11 +2146,10 @@ class _PsychologistDashboardState extends State<PsychologistDashboard> {
                           ),
                         ),
                       ),
-                      if (!_priceLoaded && _priceAccessMessage != null) ...[
+                      if (_priceAccessMessage != null) ...[
                         const SizedBox(height: 6),
                         Text(
-                          _priceAccessMessage ??
-                              'Сервер пока не подтвердил валюту цены. Попросите администратора включить цены в USD.',
+                          _priceAccessMessage!,
                           style: TextStyle(color: kWeekendRed, fontSize: 12),
                         ),
                       ],
