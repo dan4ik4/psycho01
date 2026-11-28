@@ -5,6 +5,7 @@ import '../core/api/api_client.dart';
 import '../core/api/api_exception.dart';
 import '../core/widgets/oakle_notice.dart';
 import '../features/chat/data/chat_repository.dart';
+import 'client_care_plan_card.dart';
 
 const Color _deepPurple = Color(0xFFB0A6E8);
 const Color _accentPurple = Color(0xFF7862D6);
@@ -359,11 +360,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 color: _warmWhite,
                 borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
               ),
-              child: _isLoading
-                  ? const Center(
-                      child: CircularProgressIndicator(color: _accentPurple),
-                    )
-                  : widget.isPsychologist
+              child: widget.isPsychologist
                   ? Center(
                       child: Padding(
                         padding: const EdgeInsets.all(28),
@@ -404,40 +401,60 @@ class _ChatScreenState extends State<ChatScreen> {
                         ),
                       ),
                     )
-                  : _error != null
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              'Не удалось загрузить чаты.\n$_error',
-                              textAlign: TextAlign.center,
-                            ),
-                            const SizedBox(height: 12),
-                            FilledButton(
-                              onPressed: _loadConversations,
-                              child: const Text('Повторить'),
-                            ),
-                          ],
-                        ),
-                      ),
-                    )
-                  : _conversations.isEmpty
-                  ? const Center(
-                      child: Text(
-                        'Пока нет переписок. Создайте новый чат.',
-                        style: TextStyle(color: _textSecondary),
-                      ),
-                    )
                   : ListView.separated(
                       padding: const EdgeInsets.only(top: 14, bottom: 100),
-                      itemCount: _conversations.length,
-                      separatorBuilder: (_, __) =>
-                          const Divider(height: 1, indent: 72),
+                      itemCount:
+                          _isLoading || _error != null || _conversations.isEmpty
+                          ? 2
+                          : _conversations.length + 1,
+                      separatorBuilder: (_, index) => index == 0
+                          ? const SizedBox.shrink()
+                          : const Divider(height: 1, indent: 72),
                       itemBuilder: (context, index) {
-                        final conversation = _conversations[index];
+                        if (index == 0) {
+                          return ClientCarePlanCard(
+                            apiClient: widget.apiClient,
+                          );
+                        }
+                        if (_isLoading) {
+                          return const Padding(
+                            padding: EdgeInsets.all(24),
+                            child: Center(
+                              child: CircularProgressIndicator(
+                                color: _accentPurple,
+                              ),
+                            ),
+                          );
+                        }
+                        if (_error != null) {
+                          return Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              children: [
+                                Text(
+                                  'Не удалось загрузить чаты.\n$_error',
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 12),
+                                FilledButton(
+                                  onPressed: _loadConversations,
+                                  child: const Text('Повторить'),
+                                ),
+                              ],
+                            ),
+                          );
+                        }
+                        if (_conversations.isEmpty) {
+                          return const Padding(
+                            padding: EdgeInsets.all(24),
+                            child: Text(
+                              'Пока нет переписок. Создайте новый чат.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: _textSecondary),
+                            ),
+                          );
+                        }
+                        final conversation = _conversations[index - 1];
                         return ListTile(
                           contentPadding: const EdgeInsets.symmetric(
                             horizontal: 20,
@@ -594,13 +611,18 @@ class _ActiveChatScreenState extends State<ActiveChatScreen> {
     } catch (error) {
       if (!mounted) return;
       _controller.text = text;
+      final timedOut =
+          error is ApiException &&
+          (error.statusCode == 504 || error.kind == ApiFailureKind.timeout);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            friendlyApiError(
-              error,
-              fallback: 'Сообщение не отправлено. Попробуйте ещё раз.',
-            ),
+            timedOut
+                ? 'ИИ не успел ответить. Попробуйте отправить сообщение ещё раз.'
+                : friendlyApiError(
+                    error,
+                    fallback: 'Сообщение не отправлено. Попробуйте ещё раз.',
+                  ),
           ),
         ),
       );

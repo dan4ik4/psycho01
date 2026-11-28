@@ -7,7 +7,7 @@ class Specialist {
   final String spec;
   final String bio;
   final String price;
-  final double? priceUsdPerSession;
+  final double? priceUsdPerHour;
   final int? experienceYears;
   final String image;
   final double rating;
@@ -19,7 +19,7 @@ class Specialist {
     required this.spec,
     required this.bio,
     required this.price,
-    this.priceUsdPerSession,
+    this.priceUsdPerHour,
     this.experienceYears,
     required this.image,
     required this.rating,
@@ -27,20 +27,12 @@ class Specialist {
   });
 
   factory Specialist.fromJson(Map<String, dynamic> json) {
-    final currency = (json['currency'] ?? json['session_price_currency'])
-        ?.toString()
-        .toUpperCase();
-    final rawMinorPrice = currency == 'USD'
-        ? json['session_price_minor']
+    final rawMinorPrice = json['hourly_price_minor'];
+    final priceUsdPerHour =
+        json['currency'] == 'USD' && rawMinorPrice is int && rawMinorPrice > 0
+        ? rawMinorPrice / 100
         : null;
-    final rawUsdPrice = json['session_price_usd'] ?? json['price_usd'];
-    final usdPrice = rawUsdPrice is num
-        ? rawUsdPrice.toDouble()
-        : double.tryParse(rawUsdPrice?.toString() ?? '');
     final rawExperience = json['experience_years'] ?? json['experience'];
-    final priceUsdPerSession =
-        usdPrice ??
-        (rawMinorPrice is num ? rawMinorPrice.toDouble() / 100 : null);
     return Specialist(
       id: json['id']?.toString() ?? '',
       name: [json['first_name'], json['last_name']]
@@ -48,10 +40,10 @@ class Specialist {
           .join(' '),
       spec: json['specialization']?.toString() ?? 'Психолог',
       bio: json['bio'] ?? '',
-      price: priceUsdPerSession == null
+      price: priceUsdPerHour == null
           ? '—'
-          : '\$${priceUsdPerSession.toStringAsFixed(2)} / сеанс',
-      priceUsdPerSession: priceUsdPerSession,
+          : '\$${priceUsdPerHour.toStringAsFixed(2)} / час',
+      priceUsdPerHour: priceUsdPerHour,
       experienceYears: rawExperience is num
           ? rawExperience.toInt()
           : int.tryParse(rawExperience?.toString() ?? ''),

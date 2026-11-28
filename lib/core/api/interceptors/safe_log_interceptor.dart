@@ -11,6 +11,8 @@ class SafeLogInterceptor extends Interceptor {
     'code',
     'authorization',
     'secret',
+    'instructions_for_ai',
+    'patient_recommendations',
     'text',    // Добавлено: скрытие текста сообщения
     'message', // Добавлено: скрытие текста сообщения
     'content', // Добавлено: скрытие текста сообщения

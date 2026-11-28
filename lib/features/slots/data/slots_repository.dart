@@ -4,6 +4,57 @@ import 'package:uuid/uuid.dart';
 
 enum SlotStatus { free, booked, reserved, cancelled }
 
+class SlotQuote {
+  final int amountMinor;
+  final String currency;
+  final int durationSeconds;
+  final bool testMode;
+
+  const SlotQuote({
+    required this.amountMinor,
+    required this.currency,
+    required this.durationSeconds,
+    required this.testMode,
+  });
+
+  factory SlotQuote.fromJson(Object? json) {
+    if (json is! Map) {
+      throw const FormatException('Сервер не вернул стоимость сеанса');
+    }
+    final amount = json['amount_minor'];
+    final currency = json['currency'];
+    final duration = json['duration_seconds'];
+    final testMode = json['test_mode'];
+    if (amount is! int ||
+        amount <= 0 ||
+        currency != 'USD' ||
+        duration is! int ||
+        duration <= 0 ||
+        testMode is! bool) {
+      throw const FormatException('Сервер вернул неверную стоимость сеанса');
+    }
+    return SlotQuote(
+      amountMinor: amount,
+      currency: 'USD',
+      durationSeconds: duration,
+      testMode: testMode,
+    );
+  }
+
+  String get formattedTotal => '\$${(amountMinor / 100).toStringAsFixed(2)}';
+
+  bool matchesPrice(SlotQuote other) =>
+      amountMinor == other.amountMinor &&
+      currency == other.currency &&
+      testMode == other.testMode;
+
+  Map<String, dynamic> toExpectedQuote() => {
+    'amount_minor': amountMinor,
+    'currency': currency,
+    'test_mode': testMode,
+  };
+}
+
 class SlotModel {
   final String id;
   final String psychologistId;
@@ -53,12 +104,16 @@ class SlotsRepository {
   /// В случае конфликта (409) выбрасывает ApiException с isConflict == true
   Future<Map<String, dynamic>> bookSlot(
     String slotId, {
+    required SlotQuote expectedQuote,
     String? requestId,
   }) async {
     return apiGuard(() async {
       final response = await _apiClient.dio.post(
         '/slots/$slotId/book',
-        data: {'request_id': requestId ?? const Uuid().v4()},
+        data: {
+          'request_id': requestId ?? const Uuid().v4(),
+          'expected_quote': expectedQuote.toExpectedQuote(),
+        },
       );
       if (response.data is! Map) {
         throw const FormatException('Сервер не вернул данные бронирования');
@@ -66,6 +121,11 @@ class SlotsRepository {
       return Map<String, dynamic>.from(response.data as Map);
     });
   }
+
+  Future<SlotQuote> fetchQuote(String slotId) => apiGuard(() async {
+    final response = await _apiClient.dio.get('/billing/slots/$slotId/quote');
+    return SlotQuote.fromJson(response.data);
+  });
 
   Future<void> cancelBooking(String slotId) async {
     return apiGuard(() async {
