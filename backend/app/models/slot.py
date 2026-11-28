@@ -25,10 +25,9 @@ class Slot(Base):
         default=uuid.uuid4,
     )
 
-    psychologist_id: Mapped[uuid.UUID] = mapped_column(
+    psychologist_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("users.id", ondelete="SET NULL"),
         index=True,
     )
 

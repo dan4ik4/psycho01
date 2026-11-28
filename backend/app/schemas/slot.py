@@ -42,6 +42,20 @@ class SlotOut(BaseModel):
     }
 
 
+class ExpectedBookingPrice(BaseModel):
+    amount_minor: int = Field(gt=0)
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
+    test_mode: bool
+
+
+class BookingRequest(BaseModel):
+    request_id: uuid.UUID
+    expected_quote: ExpectedBookingPrice | None = Field(
+        default=None,
+        description="Total shown to the patient. A changed amount, currency, or mode returns 409.",
+    )
+
+
 class SlotAction(BaseModel):
     comment: str | None = Field(
         default=None,
@@ -76,7 +90,7 @@ class SlotEventOut(BaseModel):
 
 class SlotWithLatestEventOut(BaseModel):
     id: uuid.UUID
-    psychologist_id: uuid.UUID
+    psychologist_id: uuid.UUID | None
     start_at: datetime
     end_at: datetime
     latest_event: SlotEventOut | None
@@ -84,6 +98,8 @@ class SlotWithLatestEventOut(BaseModel):
         "free", "reserved", "booked", "completed", "missed", "cancelled", "removed"
     ]
     patient: PatientSummary | None = None
+    patient_account_deleted: bool = False
+    psychologist_account_deleted: bool = False
 
     class Config:
         from_attributes = True

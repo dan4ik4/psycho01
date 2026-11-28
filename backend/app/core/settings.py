@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     AI_FREE_DAILY_LIMIT: int = Field(default=3, ge=0)
     SUBSCRIPTION_PRICE_MINOR: int = Field(default=900, gt=0)
     SUBSCRIPTION_DAYS: int = Field(default=30, ge=1, le=366)
+    ACCOUNT_DELETION_FINANCIAL_RETENTION_DAYS: int = Field(default=0, ge=0)
     BOOKING_HOLD_MINUTES: int = Field(default=15, ge=1, le=60)
     # Basis points of the gross charge. Unset rates prevent live checkout.
     BILLING_TAX_BPS: int | None = Field(default=None, ge=0, lt=10000)

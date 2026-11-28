@@ -76,6 +76,8 @@ async def slot_views(db, rows, *, reservations=False):
                 latest_event=event,
                 status=state,
                 patient=patients.get(patient_id),
+                patient_account_deleted=event.patient_account_deleted if event else False,
+                psychologist_account_deleted=slot.psychologist_id is None,
             )
         )
     return result

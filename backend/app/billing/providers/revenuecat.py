@@ -5,6 +5,20 @@ from app.core.settings import settings
 
 
 class RevenueCatProvider:
+    async def remove_subscriber(self, user_id) -> bool:
+        if not settings.REVENUECAT_SECRET_KEY:
+            raise BillingError("provider_unavailable", "RevenueCat deletion key is missing", status_code=503)
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.delete(
+                f"https://api.revenuecat.com/v1/subscribers/{user_id}",
+                headers={"Authorization": f"Bearer {settings.REVENUECAT_SECRET_KEY}"},
+            )
+        # RevenueCat accepts the request asynchronously. A later 404 confirms removal.
+        if response.status_code == 404:
+            return True
+        response.raise_for_status()
+        return False
+
     async def subscriber(self, user_id):
         if not settings.BILLING_LIVE_ENABLED or not settings.REVENUECAT_SECRET_KEY:
             raise BillingError(

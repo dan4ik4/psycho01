@@ -1,6 +1,7 @@
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
+from app.jobs.account_deletion import account_deletion_job
 from app.jobs.lesson_outcomes.resolve import resolve_expired_lesson_outcomes_job
 from app.jobs.pending_registrations.cleanup import run_cleanup_pending_registrations
 from app.jobs.slots.cleanup import cleanup_expired_unbooked_slots_job
@@ -35,6 +36,11 @@ def start_scheduler():
         hours=6,
         id="expired_unbooked_slots_cleanup",
         replace_existing=True,
+    )
+
+    scheduler.add_job(
+        account_deletion_job, "interval", seconds=30, id="account_deletion",
+        replace_existing=True, max_instances=1,
     )
 
     scheduler.start()

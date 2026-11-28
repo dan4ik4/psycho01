@@ -17,8 +17,9 @@ def get_openai_client() -> AsyncOpenAI:
 
         _openai_client = AsyncOpenAI(
             api_key=settings.OPENAI_API_KEY,
-            timeout=30.0,
-            max_retries=2,
+            # Leave time for storing the response before the chat API deadline.
+            timeout=16.0,
+            max_retries=0,
         )
 
     return _openai_client

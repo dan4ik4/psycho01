@@ -193,7 +193,7 @@ async def get_psychologist_care_plan_endpoint(
 @router.get(
     "/{assignment_id}/patient",
     response_model=AiCarePlanPatientRead,
-    description="Patient reads own activated recommendations without a subscription. AI instructions are never returned. Draft, paused or completed plan: 409. Guided AI still requires a subscription.",
+    description="Patient reads their own last published recommendations without a subscription, including when the plan is paused or completed. AI instructions are never returned. A plan that was never published returns 409.",
 )
 async def get_patient_care_plan_endpoint(
     assignment_id: uuid.UUID,

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from enum import Enum
 
-from sqlalchemy import ForeignKey, DateTime, Enum as SQLEnum, Text
+from sqlalchemy import Boolean, ForeignKey, DateTime, Enum as SQLEnum, Text, false
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -40,6 +40,10 @@ class SlotEvent(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
+    )
+
+    patient_account_deleted: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
     )
 
     performed_by_id: Mapped[uuid.UUID | None] = mapped_column(

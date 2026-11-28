@@ -36,7 +36,16 @@ async def active_booking(db, slot_id):
     )
 
 
-async def reserve_booking(db, slot_id, user, request_id):
+def _check_expected_quote(quote, expected_quote):
+    if expected_quote is not None and (
+        quote["amount_minor"] != expected_quote.amount_minor
+        or quote["currency"] != expected_quote.currency
+        or quote["test_mode"] != expected_quote.test_mode
+    ):
+        raise BillingError("price_changed", "The session quote has changed")
+
+
+async def reserve_booking(db, slot_id, user, request_id, *, expected_quote=None):
     if user.is_psychologist:
         raise ForbiddenError("Only patients can book consultations")
     # Serialize duplicate keys across slots without touching financial rows first.
@@ -54,11 +63,14 @@ async def reserve_booking(db, slot_id, user, request_id):
     if previous:
         if previous.slot_id != slot_id or previous.test_mode != settings.BILLING_TEST_MODE:
             raise ConflictError("Request id already used for another booking")
+        _check_expected_quote(previous.quote, expected_quote)
         return previous
     assignment_data = await get_latest_patient_assignment(db, user.id)
     if not assignment_data:
         raise ConflictError("Patient has no active assignment")
     assignment = await get_assignment_by_id(db, assignment_data[0].id, for_update=True)
+    if not assignment:
+        raise ConflictError("Patient has no active assignment")
     latest_assignment = await get_latest_assignment_event(db, assignment.id)
     if (
         not latest_assignment
@@ -70,8 +82,11 @@ async def reserve_booking(db, slot_id, user, request_id):
         raise NotFoundError("Slot not found")
     if slot.psychologist_id != assignment.psychologist_id or slot.start_at <= now():
         raise ConflictError("Slot is not available to this patient")
+    patient = await db.get(User, user.id, populate_existing=True)
+    if not patient or not patient.is_active:
+        raise ForbiddenError("Patient is unavailable")
     psychologist = await db.get(User, slot.psychologist_id)
-    if not psychologist.is_active or not psychologist.is_psychologist:
+    if not psychologist or not psychologist.is_active or not psychologist.is_psychologist:
         raise ConflictError("Psychologist is unavailable")
     latest = await get_latest_slot_event(db, slot.id)
     if not latest or latest.event_type not in (
@@ -87,6 +102,7 @@ async def reserve_booking(db, slot_id, user, request_id):
         else:
             raise ConflictError("Slot is already reserved")
     quote = await quote_slot(db, slot)
+    _check_expected_quote(quote, expected_quote)
     profile = await db.get(PsychologistBilling, slot.psychologist_id)
     if not settings.BILLING_TEST_MODE:
         if not settings.BILLING_LIVE_ENABLED:
@@ -152,18 +168,22 @@ async def booking_view(db, booking):
         quote=booking.quote,
         outcome=booking.outcome,
         payment_id=payment.id if payment else None,
-        payment_status=payment.status if payment else "legacy",
+        payment_status=payment.status if payment else booking.archived_payment_status or "legacy",
         checkout_url=payment.checkout_url if payment else None,
     )
 
 
 async def checkout(db, booking_id, user):
-    booking = await owned_booking(db, booking_id, user)
+    await owned_booking(db, booking_id, user)
+    _, booking, payment = await lock_booking(db, booking_id)
     if booking.patient_id != user.id:
         raise ForbiddenError("Only the paying patient can start checkout")
     if booking.status != "pending" or booking.hold_until <= now():
         raise ConflictError("Reservation has ended")
-    payment = await db.scalar(select(Payment).where(Payment.booking_id == booking.id))
+    patient = await db.get(User, booking.patient_id, populate_existing=True)
+    psychologist = await db.get(User, booking.psychologist_id) if booking.psychologist_id else None
+    if not patient or not patient.is_active or not psychologist or not psychologist.is_active:
+        raise ConflictError("A participant is unavailable")
     if not payment:
         raise ConflictError("Booking has no payment")
     if payment.checkout_id:
@@ -179,7 +199,10 @@ async def checkout(db, booking_id, user):
     payment = await db.get(
         Payment, payment.id, with_for_update=True, populate_existing=True
     )
-    payment.checkout_id, payment.checkout_url = result["id"], result.get("url")
+    payment.checkout_id = result["id"]
+    current = await db.get(Booking, booking_id, populate_existing=True)
+    if current.status == "pending":
+        payment.checkout_url = result.get("url")
     await db.commit()
     return await booking_view(db, booking)
 
@@ -194,6 +217,8 @@ async def lock_booking(db, booking_id):
     booking = await db.get(
         Booking, booking_id, with_for_update=True, populate_existing=True
     )
+    if not booking:
+        raise NotFoundError("Booking not found")
     payment = await db.scalar(
         select(Payment)
         .where(Payment.booking_id == booking_id)
@@ -222,6 +247,8 @@ async def confirm_payment(
     if not initial:
         raise NotFoundError("Payment not found")
     slot, booking, payment = await lock_booking(db, initial.booking_id)
+    if not payment:
+        raise NotFoundError("Payment not found")
     if booking.test_mode != settings.BILLING_TEST_MODE:
         raise ConflictError("Payment environment mismatch")
     if amount_minor != payment.amount_minor or currency.upper() != payment.currency:
@@ -242,18 +269,20 @@ async def confirm_payment(
         if booking.assignment_id
         else None
     )
-    patient = await db.get(User, booking.patient_id)
-    psychologist = await db.get(User, booking.psychologist_id)
     eligible = (
         booking.status == "pending"
         and booking.hold_until > now()
         and slot.start_at > now()
+        and booking.patient_id is not None
+        and booking.psychologist_id is not None
         and latest
         and latest.event_type in (SlotEventType.CREATED, SlotEventType.CANCELLED)
         and assignment_event
         and assignment_event.event_type == PatientAssignmentEventType.ACCEPTED
+        and (patient := await db.get(User, booking.patient_id))
         and patient.is_active
         and not patient.is_psychologist
+        and (psychologist := await db.get(User, booking.psychologist_id))
         and psychologist.is_active
         and psychologist.is_psychologist
     )
@@ -289,17 +318,22 @@ async def cancel_finances(db, slot_id):
 
 
 async def finalize_finances(
-    db, slot_id, booked_event_id, patient_joined, psychologist_joined
+    db, slot_id, booked_event_id, patient_joined, psychologist_joined, *,
+    attended_together=None,
 ):
     booking = await db.scalar(
         select(Booking).where(Booking.booked_event_id == booked_event_id)
     )
     if not booking or booking.status != "confirmed":
         return  # Historical sessions are not retroactively charged.
-    booking.status = "completed" if patient_joined and psychologist_joined else "missed"
+    both_joined = patient_joined and psychologist_joined
+    completed = both_joined if attended_together is None else attended_together
+    booking.status = "completed" if completed else "missed"
     booking.outcome = (
         "both_present"
-        if patient_joined and psychologist_joined
+        if completed
+        else "no_overlap"
+        if both_joined
         else "patient_absent"
         if psychologist_joined
         else "psychologist_absent"
@@ -314,7 +348,7 @@ async def finalize_finances(
     )
     if not payment or payment.status != "paid":
         raise ConflictError("Cannot settle an unpaid booking")
-    if psychologist_joined:
+    if psychologist_joined and booking.outcome != "no_overlap":
         net = booking.quote["net_minor"]
         db.add(
             Earning(
@@ -339,7 +373,7 @@ async def assert_call_paid(db, event):
             "Booking has no billing record; migrate legacy bookings first"
         )
     if booking.legacy:
-        return
+        return booking
     payment = await db.scalar(select(Payment).where(Payment.booking_id == booking.id))
     if (
         booking.test_mode != settings.BILLING_TEST_MODE
@@ -348,3 +382,4 @@ async def assert_call_paid(db, event):
         or payment.status != "paid"
     ):
         raise ForbiddenError("Consultation has not been paid")
+    return booking

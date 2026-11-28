@@ -1,6 +1,8 @@
 """HTTP contracts, authorization and end-to-end mock journeys on real PostgreSQL."""
 
+import asyncio
 import uuid
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -8,6 +10,7 @@ from sqlalchemy import select
 
 from app.auth.deps import get_jwt_strategy
 from app.billing.jobs import process_operations
+from app.billing.models import now
 from app.billing.models import MoneyOperation, PricingPolicy
 from app.db.session import AsyncSessionLocal
 from app.main import app
@@ -15,6 +18,114 @@ from app.main import app
 
 async def headers(user):
     return {"Authorization": "Bearer " + await get_jwt_strategy().write_token(user)}
+
+
+async def test_ai_deadline_allows_same_message_to_be_retried(domain, monkeypatch):
+    from app.ai.routes import message as message_route
+
+    async def slow_response(**kwargs):
+        await asyncio.Event().wait()
+
+    patient_headers = await headers(domain[0])
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        chat = await client.post(
+            "/api/v1/ai/conversations",
+            headers=patient_headers,
+            json={"mode": "self_help"},
+        )
+        assert chat.status_code == 201, chat.text
+        path = f"/api/v1/ai/conversations/{chat.json()['id']}/messages"
+        payload = {"request_id": str(uuid.uuid4()), "content": "Test message"}
+        with monkeypatch.context() as patch:
+            patch.setattr(message_route, "CHAT_RESPONSE_TIMEOUT_SECONDS", 0.5)
+            patch.setattr("app.ai.services.message.generate_ai_reply", slow_response)
+            timed_out = await client.post(path, headers=patient_headers, json=payload)
+        assert timed_out.status_code == 504, timed_out.text
+        summary = await client.get("/api/v1/billing/me", headers=patient_headers)
+        assert summary.json()["remaining_messages"] == 3
+
+        retried = await client.post(path, headers=patient_headers, json=payload)
+        assert retried.status_code == 201, retried.text
+        summary = await client.get("/api/v1/billing/me", headers=patient_headers)
+        assert summary.json()["remaining_messages"] == 2
+
+
+async def test_hourly_rate_quotes_price_change_and_mock_booking(domain):
+    patient, psychologist, _, _, hour_slot = domain
+    patient_headers, psychologist_headers = await headers(patient), await headers(psychologist)
+    rate_path = "/api/v1/billing/psychologist/me"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.patch(
+            rate_path, headers=psychologist_headers, json={"hourly_net_minor": 10_000}
+        )
+        assert response.status_code == 200, response.text
+        profile = await client.get(rate_path, headers=psychologist_headers)
+        assert profile.json()["hourly_net_minor"] == 10_000
+        assert profile.json()["currency"] == "USD"
+
+        start = now() + timedelta(hours=4)
+        response = await client.post(
+            "/api/v1/slots/create", headers=psychologist_headers,
+            json={"start_at": start.isoformat(), "end_at": (start + timedelta(minutes=30)).isoformat()},
+        )
+        assert response.is_success, response.text
+        half_slot_id = response.json()["id"]
+
+        async def quote(slot_id):
+            result = await client.get(
+                f"/api/v1/billing/slots/{slot_id}/quote", headers=patient_headers
+            )
+            assert result.status_code == 200, result.text
+            return result.json()
+
+        hour = await quote(hour_slot.id)
+        half = await quote(half_slot_id)
+        assert (hour["duration_seconds"], hour["amount_minor"]) == (3600, 10_000)
+        assert (half["duration_seconds"], half["amount_minor"]) == (1800, 5_000)
+        assert half["test_mode"] is True
+
+        response = await client.patch(
+            rate_path, headers=psychologist_headers, json={"hourly_net_minor": 12_000}
+        )
+        assert response.status_code == 200, response.text
+        book_path = f"/api/v1/slots/{half_slot_id}/book"
+        expected = {key: half[key] for key in ("amount_minor", "currency", "test_mode")}
+        payload = {"request_id": str(uuid.uuid4()), "expected_quote": expected}
+        response = await client.post(book_path, headers=patient_headers, json=payload)
+        assert response.status_code == 409 and response.json()["code"] == "price_changed"
+        available = await client.get("/api/v1/slots/available", headers=patient_headers)
+        assert half_slot_id in {item["id"] for item in available.json()}
+
+        half = await quote(half_slot_id)
+        assert half["amount_minor"] == 6_000
+        expected["amount_minor"] = half["amount_minor"]
+        response = await client.post(book_path, headers=patient_headers, json=payload)
+        assert response.status_code == 200, response.text
+        booking = response.json()
+        assert booking["status"] == "pending" and booking["quote"] == half
+        booked = await client.get("/api/v1/slots/booked", headers=patient_headers)
+        assert booked.json() == []
+        paid = await client.post(
+            f"/api/v1/billing/mock/bookings/{booking['id']}/pay",
+            headers=patient_headers,
+            json={"outcome": "success"},
+        )
+        assert paid.status_code == 200 and paid.json()["status"] == "confirmed", paid.text
+        booked = await client.get("/api/v1/slots/booked", headers=patient_headers)
+        assert [item["id"] for item in booked.json()] == [half_slot_id]
+
+        result = await client.post(
+            f"/api/v1/slots/{half_slot_id}/cancel", headers=patient_headers, json={}
+        )
+        assert result.status_code == 200, result.text
+        booked = await client.get("/api/v1/slots/booked", headers=patient_headers)
+        assert booked.json() == []
+        available = await client.get("/api/v1/slots/available", headers=patient_headers)
+        assert half_slot_id in {item["id"] for item in available.json()}
 
 
 async def test_patient_payment_journey_and_permissions(domain):

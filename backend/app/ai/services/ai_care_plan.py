@@ -357,9 +357,11 @@ async def get_patient_care_plan(
         care_plan_id=care_plan.id,
     )
 
-    if latest_event is None or latest_event.event_type != AiCarePlanEventType.ACTIVATED:
-        raise ConflictError("Care plan must be activated to read recommendations")
+    if latest_event is None:
+        raise ConflictError("Care plan recommendations have not been published")
 
+    # Activation selects the published version. Pausing or completing the
+    # plan keeps that version available to the patient.
     version = await get_ai_care_plan_version(
         session=db,
         care_plan_id=care_plan.id,

@@ -1,12 +1,11 @@
 import uuid
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import current_active_user, get_db
 from app.models.user import User
-from app.schemas.slot import SlotAction, SlotCreate, SlotOut, SlotWithLatestEventOut
+from app.schemas.slot import BookingRequest, SlotAction, SlotCreate, SlotOut, SlotWithLatestEventOut
 from app.services.presentation import slot_views
 from app.services.slot import (
     book_slot,
@@ -18,10 +17,6 @@ from app.services.slot import (
     get_slot_history,
     remove_slot,
 )
-
-
-class BookingRequest(BaseModel):
-    request_id: uuid.UUID
 
 
 router = APIRouter(
@@ -95,7 +90,10 @@ async def get_available_slots_endpoint(
     )
 
 
-@router.post("/{slot_id}/book")
+@router.post(
+    "/{slot_id}/book",
+    description="Reserve a slot. A mismatched expected_quote returns 409 price_changed before creating a reservation.",
+)
 async def book_slot_endpoint(
     slot_id: uuid.UUID,
     data: BookingRequest,
@@ -105,7 +103,11 @@ async def book_slot_endpoint(
     from app.billing.service import booking_view
 
     booking = await book_slot(
-        db=db, slot_id=slot_id, user=user, request_id=data.request_id
+        db=db,
+        slot_id=slot_id,
+        user=user,
+        request_id=data.request_id,
+        expected_quote=data.expected_quote,
     )
     return await booking_view(db, booking)
 

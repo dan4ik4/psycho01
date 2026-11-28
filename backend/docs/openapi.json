@@ -346,7 +346,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/SlotQuoteOut"
+                }
               }
             }
           },
@@ -960,6 +962,128 @@
             "OAuth2PasswordBearer": []
           }
         ]
+      }
+    },
+    "/api/v1/users/me/deletion-policy": {
+      "get": {
+        "tags": [
+          "Account deletion"
+        ],
+        "summary": "Deletion Policy",
+        "description": "Preview the current retention policy, upcoming affected bookings and known store renewal state.",
+        "operationId": "deletion_policy_api_v1_users_me_deletion_policy_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountDeletionPolicy"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/deletion-requests": {
+      "post": {
+        "tags": [
+          "Account deletion"
+        ],
+        "summary": "Submit Deletion",
+        "description": "Reconfirm with the current password. Access ends immediately. Save the returned receipt to check asynchronous deletion after signing out.",
+        "operationId": "submit_deletion_api_v1_users_me_deletion_requests_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountDeletionConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountDeletionStatus"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Incorrect or changed password"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/deletion-requests/status": {
+      "post": {
+        "tags": [
+          "Account deletion"
+        ],
+        "summary": "Get Deletion Status",
+        "description": "No access token is required. The private receipt only returns deletion status and dates. It expires 30 days after completion.",
+        "operationId": "get_deletion_status_api_v1_users_me_deletion_requests_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountDeletionReceipt"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountDeletionStatus"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown or expired deletion receipt"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/psychologists/me/photo": {
@@ -1841,6 +1965,7 @@
           "slots"
         ],
         "summary": "Book Slot Endpoint",
+        "description": "Reserve a slot. A mismatched expected_quote returns 409 price_changed before creating a reservation.",
         "operationId": "book_slot_endpoint_api_v1_slots__slot_id__book_post",
         "security": [
           {
@@ -2213,6 +2338,7 @@
           "Calls"
         ],
         "summary": "Join Call Route",
+        "description": "Issue the RTC token. The token alone does not record attendance.",
         "operationId": "join_call_route_api_v1_calls__slot_id__join_post",
         "security": [
           {
@@ -2255,6 +2381,58 @@
         }
       }
     },
+    "/api/v1/calls/{slot_id}/connected": {
+      "post": {
+        "tags": [
+          "Calls"
+        ],
+        "summary": "Connect Call Route",
+        "description": "Report a confirmed RTC connection or refresh the same connection every 10 seconds. Only an authenticated participant in a test booking can report. A closed connection returns 409 call_presence_expired.",
+        "operationId": "connect_call_route_api_v1_calls__slot_id__connected_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "slot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Slot Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CallPresenceIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/calls/{slot_id}/leave": {
       "post": {
         "tags": [
@@ -2279,6 +2457,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CallLeaveIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Data"
+              }
+            }
+          }
+        },
         "responses": {
           "204": {
             "description": "Successful Response"
@@ -2566,6 +2761,9 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "The AI response exceeded the time budget. Retry with the same request_id."
           },
           "422": {
             "description": "Validation Error",
@@ -2912,7 +3110,7 @@
           "AI care plans"
         ],
         "summary": "Get Patient Care Plan Endpoint",
-        "description": "Patient reads own activated recommendations without a subscription. AI instructions are never returned. Draft, paused or completed plan: 409. Guided AI still requires a subscription.",
+        "description": "Patient reads their own last published recommendations without a subscription, including when the plan is paused or completed. AI instructions are never returned. A plan that was never published returns 409.",
         "operationId": "get_patient_care_plan_endpoint_api_v1_ai_care_plans__assignment_id__patient_get",
         "security": [
           {
@@ -2958,6 +3156,102 @@
   },
   "components": {
     "schemas": {
+      "AccountDeletionConfirmation": {
+        "properties": {
+          "password": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "format": "password",
+            "title": "Password",
+            "writeOnly": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "password"
+        ],
+        "title": "AccountDeletionConfirmation"
+      },
+      "AccountDeletionPolicy": {
+        "properties": {
+          "financial_retention_days": {
+            "type": "integer",
+            "title": "Financial Retention Days"
+          },
+          "upcoming_bookings": {
+            "type": "integer",
+            "title": "Upcoming Bookings"
+          },
+          "store_subscription_renews": {
+            "type": "boolean",
+            "title": "Store Subscription Renews"
+          }
+        },
+        "type": "object",
+        "required": [
+          "financial_retention_days",
+          "upcoming_bookings",
+          "store_subscription_renews"
+        ],
+        "title": "AccountDeletionPolicy"
+      },
+      "AccountDeletionReceipt": {
+        "properties": {
+          "receipt": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Receipt"
+          }
+        },
+        "type": "object",
+        "required": [
+          "receipt"
+        ],
+        "title": "AccountDeletionReceipt"
+      },
+      "AccountDeletionStatus": {
+        "properties": {
+          "receipt": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Receipt"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "completed"
+            ],
+            "title": "Status"
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Requested At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "receipt",
+          "status",
+          "requested_at",
+          "completed_at"
+        ],
+        "title": "AccountDeletionStatus"
+      },
       "AiCarePlanActivate": {
         "properties": {
           "version_id": {
@@ -3628,6 +3922,17 @@
             "type": "string",
             "format": "uuid",
             "title": "Request Id"
+          },
+          "expected_quote": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectedBookingPrice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Total shown to the patient. A changed amount, currency, or mode returns 409."
           }
         },
         "type": "object",
@@ -3666,6 +3971,18 @@
           "app_id": {
             "type": "string",
             "title": "App Id"
+          },
+          "presence_booking_event_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Presence Booking Event Id"
           }
         },
         "type": "object",
@@ -3679,6 +3996,51 @@
           "app_id"
         ],
         "title": "CallJoinOut"
+      },
+      "CallLeaveIn": {
+        "properties": {
+          "booking_event_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Booking Event Id"
+          },
+          "connection_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Connection Id"
+          },
+          "connection_lost": {
+            "type": "boolean",
+            "title": "Connection Lost",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "booking_event_id",
+          "connection_id"
+        ],
+        "title": "CallLeaveIn"
+      },
+      "CallPresenceIn": {
+        "properties": {
+          "booking_event_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Booking Event Id"
+          },
+          "connection_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Connection Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "booking_event_id",
+          "connection_id"
+        ],
+        "title": "CallPresenceIn"
       },
       "CallProvider": {
         "type": "string",
@@ -3709,6 +4071,31 @@
           "detail"
         ],
         "title": "ErrorModel"
+      },
+      "ExpectedBookingPrice": {
+        "properties": {
+          "amount_minor": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Amount Minor"
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$",
+            "title": "Currency"
+          },
+          "test_mode": {
+            "type": "boolean",
+            "title": "Test Mode"
+          }
+        },
+        "type": "object",
+        "required": [
+          "amount_minor",
+          "currency",
+          "test_mode"
+        ],
+        "title": "ExpectedBookingPrice"
       },
       "HTTPValidationError": {
         "properties": {
@@ -4378,6 +4765,34 @@
         "type": "object",
         "title": "PsychologistUpdate"
       },
+      "QuoteRates": {
+        "properties": {
+          "tax_bps": {
+            "type": "integer",
+            "title": "Tax Bps"
+          },
+          "platform_bps": {
+            "type": "integer",
+            "title": "Platform Bps"
+          },
+          "processor_bps": {
+            "type": "integer",
+            "title": "Processor Bps"
+          },
+          "processor_fixed_minor": {
+            "type": "integer",
+            "title": "Processor Fixed Minor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tax_bps",
+          "platform_bps",
+          "processor_bps",
+          "processor_fixed_minor"
+        ],
+        "title": "QuoteRates"
+      },
       "RateIn": {
         "properties": {
           "hourly_net_minor": {
@@ -4589,6 +5004,80 @@
         ],
         "title": "SlotOut"
       },
+      "SlotQuoteOut": {
+        "properties": {
+          "hourly_net_minor": {
+            "type": "integer",
+            "title": "Hourly Net Minor"
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "title": "Duration Seconds"
+          },
+          "net_minor": {
+            "type": "integer",
+            "title": "Net Minor"
+          },
+          "amount_minor": {
+            "type": "integer",
+            "title": "Amount Minor",
+            "description": "Final client total in minor currency units, including fees"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "tax_minor": {
+            "type": "integer",
+            "title": "Tax Minor"
+          },
+          "platform_fee_minor": {
+            "type": "integer",
+            "title": "Platform Fee Minor"
+          },
+          "processor_fee_estimate_minor": {
+            "type": "integer",
+            "title": "Processor Fee Estimate Minor"
+          },
+          "rounding_minor": {
+            "type": "integer",
+            "title": "Rounding Minor"
+          },
+          "rates": {
+            "$ref": "#/components/schemas/QuoteRates"
+          },
+          "rate_basis": {
+            "type": "string",
+            "const": "gross",
+            "title": "Rate Basis"
+          },
+          "test_mode": {
+            "type": "boolean",
+            "title": "Test Mode"
+          },
+          "policy_id": {
+            "type": "string",
+            "title": "Policy Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "hourly_net_minor",
+          "duration_seconds",
+          "net_minor",
+          "amount_minor",
+          "currency",
+          "tax_minor",
+          "platform_fee_minor",
+          "processor_fee_estimate_minor",
+          "rounding_minor",
+          "rates",
+          "rate_basis",
+          "test_mode",
+          "policy_id"
+        ],
+        "title": "SlotQuoteOut"
+      },
       "SlotWithLatestEventOut": {
         "properties": {
           "id": {
@@ -4597,8 +5086,15 @@
             "title": "Id"
           },
           "psychologist_id": {
-            "type": "string",
-            "format": "uuid",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Psychologist Id"
           },
           "start_at": {
@@ -4643,6 +5139,16 @@
                 "type": "null"
               }
             ]
+          },
+          "patient_account_deleted": {
+            "type": "boolean",
+            "title": "Patient Account Deleted",
+            "default": false
+          },
+          "psychologist_account_deleted": {
+            "type": "boolean",
+            "title": "Psychologist Account Deleted",
+            "default": false
           }
         },
         "type": "object",

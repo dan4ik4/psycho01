@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from app.routes.health import router as health_router
 from app.routes.auth_preregistration import router as auth_preregister_router
 from app.routes.user import router as users_me_router
+from app.routes.account_deletion import router as account_deletion_router
 from .psychologists import router as psychologists_router
 from .admin import router as admin_router
 from .psychologist_rating import router as psychologist_rating_router
@@ -24,6 +25,7 @@ api.include_router(auth_preregister_router)
 
 #users
 api.include_router(users_me_router)
+api.include_router(account_deletion_router)
 
 #psychologists
 api.include_router(psychologists_router)

@@ -7,12 +7,16 @@ from app.billing.models import Subscription, SubscriptionPurchase, now
 from app.billing.providers.revenuecat import RevenueCatProvider
 from app.core.errors import NotFoundError
 from app.core.settings import settings
+from app.models.user import User
 
 
 async def mock_purchase(db, user_id, request_id):
     if not settings.BILLING_TEST_MODE:
         raise NotFoundError("Not found")
     await lock_account(db, user_id)
+    user = await db.get(User, user_id, populate_existing=True)
+    if not user or not user.is_active:
+        raise NotFoundError("Active account not found")
     existing = await db.scalar(
         select(SubscriptionPurchase).where(
             SubscriptionPurchase.user_id == user_id,
@@ -50,6 +54,9 @@ async def sync_subscription(db, user_id, *, commit=True):
     if settings.BILLING_TEST_MODE:
         return await access_summary(db, user_id)
     await lock_account(db, user_id)
+    user = await db.get(User, user_id, populate_existing=True)
+    if not user or not user.is_active:
+        return await access_summary(db, user_id)
     # Serialize subscriber refreshes; always request authoritative current state.
     data = await RevenueCatProvider().subscriber(user_id)
     entitlement = data.get("entitlements", {}).get(settings.REVENUECAT_ENTITLEMENT)

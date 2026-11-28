@@ -2,6 +2,7 @@ import asyncio
 import uuid
 from datetime import UTC, timedelta
 
+import httpx
 import pytest
 from app.ai.models.conversation import AiConversationMode
 from app.ai.providers.chat import AiProviderError
@@ -10,6 +11,7 @@ from app.ai.services.conversation import (
     get_conversation_with_messages,
 )
 from app.ai.services.message import send_user_message
+from app.auth.deps import get_jwt_strategy
 from app.billing.access import access_summary
 from app.billing.errors import BillingError
 from app.billing.jobs import expire_reservations, process_operations
@@ -29,8 +31,10 @@ from app.core.settings import settings
 from app.db.session import AsyncSessionLocal
 from app.models.call import Call
 from app.models.call_event import CallEvent, CallEventType
+from app.models.call_presence import CallPresence
 from app.models.slot import Slot
 from app.models.slot_event import SlotEvent
+from app.main import app
 from app.services.call import join_call
 from app.services.lesson_finalization_service import resolve_expired_lesson_outcomes
 from app.services.patient_assignment import finish_assignment
@@ -56,7 +60,7 @@ async def booked(domain):
         return booking.id, payment.id
 
 
-async def end_session(booking_id, patient_here, psy_here):
+async def _place_session_in_past(booking_id):
     async with AsyncSessionLocal() as db:
         booking = await db.get(Booking, booking_id)
         slot = await db.get(Slot, booking.slot_id)
@@ -70,18 +74,24 @@ async def end_session(booking_id, patient_here, psy_here):
         ).all():
             earlier.created_at = slot.start_at - timedelta(minutes=20)
         event.created_at = slot.start_at - timedelta(minutes=10)
-        call = Call(slot_id=slot.id)
-        db.add(call)
-        await db.flush()
+        await db.commit()
+        return slot.start_at, event.id
+
+
+async def end_session(booking_id, patient_here, psy_here):
+    start, event_id = await _place_session_in_past(booking_id)
+    async with AsyncSessionLocal() as db:
+        booking = await db.get(Booking, booking_id)
         for user_id in ([booking.patient_id] if patient_here else []) + (
             [booking.psychologist_id] if psy_here else []
         ):
             db.add(
-                CallEvent(
-                    call_id=call.id,
+                CallPresence(
+                    booking_event_id=event_id,
                     user_id=user_id,
-                    event_type=CallEventType.JOINED,
-                    created_at=slot.start_at,
+                    connection_id=uuid.uuid4(),
+                    connected_at=start,
+                    last_seen_at=start + timedelta(seconds=10),
                 )
             )
         await db.commit()
@@ -133,6 +143,155 @@ async def test_four_outcomes_and_no_duplicate_money(
         assert await db.scalar(select(func.count()).select_from(Earning)) == (
             1 if expected == "transfer" else 0
         )
+
+
+@pytest.mark.parametrize(
+    "scenario, expected_outcome",
+    [
+        ("tokens_only", "both_absent"),
+        ("patient_only", "psychologist_absent"),
+        ("shared_room", "both_present"),
+        ("in_turn", "no_overlap"),
+        ("reconnect", "both_present"),
+        ("lost_without_leave", "no_overlap"),
+    ],
+)
+async def test_test_call_attendance_and_rating(domain, monkeypatch, scenario, expected_outcome):
+    patient, psychologist, stranger, _, slot = domain
+    booking_id, _ = await booked(domain)
+    start, event_id = await _place_session_in_past(booking_id)
+    clock = start
+    monkeypatch.setattr("app.services.call._now", lambda: clock)
+    headers = {
+        user.id: {"Authorization": "Bearer " + await get_jwt_strategy().write_token(user)}
+        for user in (patient, psychologist, stranger)
+    }
+    call_path = f"/api/v1/calls/{slot.id}"
+    p1, p2, s1 = (str(uuid.uuid4()) for _ in range(3))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        p_join = await client.post(call_path + "/join", headers=headers[patient.id])
+        s_join = await client.post(call_path + "/join", headers=headers[psychologist.id])
+        assert p_join.status_code == s_join.status_code == 200
+        assert p_join.json()["room_id"] == s_join.json()["room_id"]
+        assert p_join.json()["presence_booking_event_id"] == str(event_id)
+        async with AsyncSessionLocal() as db:
+            assert await db.scalar(select(func.count()).select_from(CallPresence)) == 0
+            assert await db.scalar(select(func.count()).select_from(CallEvent)) == 0
+            if scenario == "tokens_only":
+                # Old rows created just by issuing credentials are not evidence.
+                call = await db.scalar(select(Call).where(Call.slot_id == slot.id))
+                db.add_all(
+                    CallEvent(
+                        call_id=call.id, user_id=user.id,
+                        event_type=CallEventType.JOINED, created_at=start,
+                    )
+                    for user in (patient, psychologist)
+                )
+                await db.commit()
+
+        async def signal(user, connection_id, seconds, action="connected", **extra):
+            nonlocal clock
+            clock = start + timedelta(seconds=seconds)
+            payload = {
+                "booking_event_id": str(event_id),
+                "connection_id": connection_id,
+                **extra,
+            }
+            return await client.post(
+                f"{call_path}/{action}", headers=headers[user.id], json=payload,
+            )
+
+        assert (await signal(stranger, p1, 0)).status_code == 403
+        assert (
+            await signal(patient, p1, 0, booking_event_id=str(uuid.uuid4()))
+        ).status_code == 409
+        if scenario != "tokens_only":
+            assert (await signal(patient, p1, 0)).status_code == 204
+            assert (await signal(patient, p1, 5)).status_code == 204
+            async with AsyncSessionLocal() as db:
+                assert await db.scalar(select(func.count()).select_from(CallPresence)) == 1
+
+        if scenario == "shared_room":
+            assert (await signal(psychologist, s1, 6)).status_code == 204
+            assert (await signal(patient, p1, 10, "leave")).status_code == 204
+            assert (await signal(psychologist, s1, 12, "leave")).status_code == 204
+        elif scenario == "in_turn":
+            assert (await signal(patient, p1, 10, "leave")).status_code == 204
+            assert (await signal(psychologist, s1, 10)).status_code == 204
+            assert (await signal(psychologist, s1, 12, "leave")).status_code == 204
+        elif scenario == "reconnect":
+            assert (await signal(patient, p1, 9, "leave", connection_lost=True)).status_code == 204
+            assert (await signal(psychologist, s1, 10)).status_code == 204
+            expired = await signal(patient, p1, 11)
+            assert expired.status_code == 409 and expired.json()["code"] == "call_presence_expired"
+            assert (await signal(patient, p2, 12)).status_code == 204
+            assert (await signal(patient, p1, 13, "leave")).status_code == 204
+            assert (await signal(patient, p2, 15)).status_code == 204
+            assert (await signal(psychologist, s1, 16, "leave")).status_code == 204
+        elif scenario == "lost_without_leave":
+            assert (await signal(psychologist, s1, 32)).status_code == 204
+            expired = await signal(patient, p1, 33)
+            assert expired.status_code == 409 and expired.json()["code"] == "call_presence_expired"
+            assert (await signal(psychologist, s1, 36, "leave")).status_code == 204
+
+        # The same app report and background job cannot settle a real booking.
+        with monkeypatch.context() as patch:
+            patch.setattr(settings, "BILLING_TEST_MODE", False)
+            assert (await signal(patient, p2, 36)).status_code == 403
+            async with AsyncSessionLocal() as db:
+                assert await resolve_expired_lesson_outcomes(db) == 0
+
+        async with AsyncSessionLocal() as db:
+            assert await resolve_expired_lesson_outcomes(db) == 1
+            booking = await db.get(Booking, booking_id)
+            assert booking.outcome == expected_outcome
+            assert booking.status == (
+                "completed" if expected_outcome == "both_present" else "missed"
+            )
+            if scenario == "reconnect":
+                first = await db.get(CallPresence, (event_id, patient.id, uuid.UUID(p1)))
+                assert first.disconnected_at == start + timedelta(seconds=5)
+
+        rating = await client.put(
+            f"/api/v1/psychologists_rating/{psychologist.id}/rating",
+            headers=headers[patient.id],
+            json={"rating": 5},
+        )
+        assert rating.status_code == (200 if expected_outcome == "both_present" else 403)
+
+
+async def test_rebooking_after_token_issuance_uses_new_rtc_room(domain, monkeypatch):
+    patient, _, _, _, slot = domain
+    await booked(domain)
+    monkeypatch.setattr("app.services.call._now", lambda: slot.start_at)
+    headers = {
+        "Authorization": "Bearer " + await get_jwt_strategy().write_token(patient)
+    }
+    call_path = f"/api/v1/calls/{slot.id}"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        first = await client.post(call_path + "/join", headers=headers)
+        assert first.status_code == 200, first.text
+        cancelled = await client.post(
+            f"/api/v1/slots/{slot.id}/cancel", headers=headers, json={},
+        )
+        assert cancelled.status_code == 200, cancelled.text
+        await booked(domain)
+        second = await client.post(call_path + "/join", headers=headers)
+        assert second.status_code == 200, second.text
+        assert first.json()["room_id"] != second.json()["room_id"]
+        stale = await client.post(
+            call_path + "/connected",
+            headers=headers,
+            json={
+                "booking_event_id": first.json()["presence_booking_event_id"],
+                "connection_id": str(uuid.uuid4()),
+            },
+        )
+        assert stale.status_code == 409
 
 
 async def test_concurrent_reservations(domain):

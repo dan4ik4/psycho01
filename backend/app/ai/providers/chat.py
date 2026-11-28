@@ -1,6 +1,6 @@
 from typing import Literal, TypedDict
 
-from openai import OpenAIError
+from openai import APITimeoutError, OpenAIError
 
 from app.core.settings import settings
 from app.ai.openai_client import get_openai_client
@@ -11,6 +11,10 @@ class ChatMessage(TypedDict):
 
 
 class AiProviderError(RuntimeError):
+    pass
+
+
+class AiProviderTimeout(AiProviderError):
     pass
 
 
@@ -101,6 +105,8 @@ async def generate_ai_reply(
             store=False,
         )
 
+    except APITimeoutError as error:
+        raise AiProviderTimeout("AI response timed out") from error
     except OpenAIError as error:
         raise AiProviderError(
             "AI provider is currently unavailable"

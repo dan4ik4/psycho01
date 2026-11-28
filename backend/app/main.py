@@ -13,6 +13,7 @@ from app.core.rate_limiter import limiter
 from app.core.errors import AppError
 from app.core.settings import settings
 from app.routes import api
+from app.routes.account_deletion import web as account_deletion_web
 from app.ai.routes import api as ai_api
 from app.jobs.scheduler import start_scheduler, stop_scheduler
 from app.ai.openai_client import close_openai_client
@@ -92,6 +93,7 @@ app.add_exception_handler(
 )
 
 app.include_router(api)
+app.include_router(account_deletion_web)
 app.include_router(ai_api)
 
 

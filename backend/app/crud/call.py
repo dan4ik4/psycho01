@@ -6,6 +6,7 @@ from datetime import datetime
 
 from app.models.call import Call, CallProvider
 from app.models.call_event import CallEvent, CallEventType
+from app.models.call_presence import CallPresence
 
 
 async def get_call_by_slot_id(
@@ -84,25 +85,13 @@ async def get_call_events(
     )
     return list(result.scalars().all())
 
-async def has_joined_call_event_for_slot(
+async def has_call_presence_for_booking(
     db: AsyncSession,
-    slot_id: uuid.UUID,
+    booked_event_id: uuid.UUID,
 ) -> bool:
-    joined_event_exists = (
-        select(CallEvent.id)
-        .join(
-            Call,
-            Call.id == CallEvent.call_id,
-        )
-        .where(
-            Call.slot_id == slot_id,
-            CallEvent.event_type == CallEventType.JOINED,
-        )
+    presence_exists = (
+        select(CallPresence.connection_id)
+        .where(CallPresence.booking_event_id == booked_event_id)
         .exists()
     )
-
-    result = await db.execute(
-        select(joined_event_exists)
-    )
-
-    return bool(result.scalar_one())
+    return bool(await db.scalar(select(presence_exists)))

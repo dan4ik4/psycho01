@@ -17,5 +17,10 @@ class NotFoundError(AppError):
 class ConflictError(AppError):
     status_code = 409
 
+
+class CallPresenceExpiredError(ConflictError):
+    code = "call_presence_expired"
+    context = {}
+
 class InternalError(AppError):
     status_code = 500

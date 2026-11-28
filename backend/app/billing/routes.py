@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import current_active_user, require_psychologist, require_superuser
 from app.billing.access import access_summary, lock_account
 from app.billing.errors import BillingError
+from app.billing.events import billing_event_payload
 from app.billing.models import (
     Booking,
     Earning,
@@ -109,6 +110,29 @@ class RateOut(BaseModel):
     currency: str = Field(description="ISO 4217 currency; new rates use USD.")
     test_mode: bool
     connected: bool
+
+
+class QuoteRates(BaseModel):
+    tax_bps: int
+    platform_bps: int
+    processor_bps: int
+    processor_fixed_minor: int
+
+
+class SlotQuoteOut(BaseModel):
+    hourly_net_minor: int
+    duration_seconds: int
+    net_minor: int
+    amount_minor: int = Field(description="Final client total in minor currency units, including fees")
+    currency: str
+    tax_minor: int
+    platform_fee_minor: int
+    processor_fee_estimate_minor: int
+    rounding_minor: int
+    rates: QuoteRates
+    rate_basis: Literal["gross"]
+    test_mode: bool
+    policy_id: str
 
 
 class OnboardingOut(BaseModel):
@@ -304,7 +328,7 @@ async def policy(
     }
 
 
-@router.get("/slots/{slot_id}/quote")
+@router.get("/slots/{slot_id}/quote", response_model=SlotQuoteOut)
 async def quote(
     slot_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
@@ -313,7 +337,10 @@ async def quote(
     from app.crud.slot import get_slot_by_id
 
     slot = await get_slot_by_id(db, slot_id)
-    if not slot:
+    if not slot or slot.psychologist_id is None:
+        raise NotFoundError("Slot not found")
+    psychologist = await db.get(User, slot.psychologist_id)
+    if not psychologist or not psychologist.is_active:
         raise NotFoundError("Slot not found")
     return await quote_slot(db, slot)
 
@@ -442,16 +469,22 @@ async def earnings(
     transferred = dict(
         (
             await db.execute(
-                select(Earning.currency, func.sum(MoneyOperation.amount_minor))
-                .join(Payment, Payment.booking_id == Earning.booking_id)
-                .join(MoneyOperation, MoneyOperation.payment_id == Payment.id)
+                select(
+                    Earning.currency,
+                    func.sum(func.coalesce(Earning.archived_transfer_minor, MoneyOperation.amount_minor, 0)),
+                )
+                .outerjoin(Payment, Payment.booking_id == Earning.booking_id)
+                .outerjoin(
+                    MoneyOperation,
+                    (MoneyOperation.payment_id == Payment.id)
+                    & (MoneyOperation.kind == "transfer")
+                    & (MoneyOperation.status == "succeeded"),
+                )
                 .where(
                     Earning.psychologist_id == user.id,
                     Earning.test_mode == settings.BILLING_TEST_MODE,
                     Earning.created_at >= start,
                     Earning.created_at < end,
-                    MoneyOperation.kind == "transfer",
-                    MoneyOperation.status == "succeeded",
                 )
                 .group_by(Earning.currency)
             )
@@ -579,7 +612,7 @@ async def save_event(db, provider, external_id, payload):
             id=uuid.uuid4(),
             provider=provider,
             external_id=external_id,
-            payload=payload,
+            payload=billing_event_payload(provider, payload),
             status="pending",
             created_at=now(),
         )

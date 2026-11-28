@@ -16,7 +16,7 @@ from app.crud.slot import (
     get_latest_slot_event,
     create_slot_event,
 )
-from app.crud.call import has_joined_call_event_for_slot
+from app.crud.call import has_call_presence_for_booking
 from app.core.errors import (
     ConflictError,
     ForbiddenError,
@@ -323,9 +323,9 @@ async def finish_assignment(
         ):
             continue
 
-        has_joined_participant = await has_joined_call_event_for_slot(
+        has_joined_participant = await has_call_presence_for_booking(
             db=db,
-            slot_id=locked_slot.id,
+            booked_event_id=locked_latest_event.id,
         )
 
         if has_joined_participant:

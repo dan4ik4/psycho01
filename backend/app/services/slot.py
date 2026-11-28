@@ -28,7 +28,7 @@ from app.models.slot import Slot
 from app.models.slot_event import SlotEventType, SlotEvent
 from app.models.user import User
 from app.models.patient_assignment_event import PatientAssignmentEventType
-from app.crud.call import has_joined_call_event_for_slot
+from app.crud.call import has_call_presence_for_booking
 
 
 def _normalize_optional_comment(
@@ -228,6 +228,10 @@ async def get_available_slots(
     if latest_assignment_event.event_type != PatientAssignmentEventType.ACCEPTED:
         raise ConflictError("Patient has no active assignment")
 
+    psychologist = await db.get(User, assignment.psychologist_id)
+    if not psychologist or not psychologist.is_active:
+        return []
+
     slots_with_events = await get_slots_with_latest_events(
         db=db,
         psychologist_id=assignment.psychologist_id,
@@ -250,9 +254,12 @@ async def get_available_slots(
         )
     ]
 
-async def book_slot(db: AsyncSession, slot_id: uuid.UUID, user: User, request_id: uuid.UUID):
+async def book_slot(
+    db: AsyncSession, slot_id: uuid.UUID, user: User, request_id: uuid.UUID,
+    *, expected_quote=None,
+):
     from app.billing.service import reserve_booking
-    return await reserve_booking(db, slot_id, user, request_id)
+    return await reserve_booking(db, slot_id, user, request_id, expected_quote=expected_quote)
 
 async def cancel_slot_booking(
     db: AsyncSession,
@@ -292,9 +299,9 @@ async def cancel_slot_booking(
         if latest_event.patient_id != user.id:
             raise ForbiddenError("You can cancel only your own booking")
         
-    has_joined_participant = await has_joined_call_event_for_slot(
+    has_joined_participant = await has_call_presence_for_booking(
         db=db,
-        slot_id=slot.id,
+        booked_event_id=latest_event.id,
     )
 
     if has_joined_participant:

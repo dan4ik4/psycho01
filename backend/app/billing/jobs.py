@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
+from app.billing.events import billing_event_payload
 from app.billing.models import Booking, MoneyOperation, Payment, ProviderEvent, now
 from app.billing.providers import payment_provider
 from app.billing.service import confirm_payment
@@ -11,7 +12,6 @@ from app.billing.subscription import sync_subscription
 from app.core.settings import settings
 from app.db.session import AsyncSessionLocal
 from app.models.slot import Slot
-from app.models.user import User
 
 logger = logging.getLogger(__name__)
 
@@ -37,13 +37,14 @@ async def process_events():
             )
             if not event or event.status != "pending":
                 continue
+            payload = {}
             try:
-                payload = event.payload
+                payload = billing_event_payload(event.provider, event.payload)
                 if event.provider == "stripe":
                     obj = payload.get("data", {}).get("object", {})
                     if payload.get("type") == "payment_intent.succeeded":
                         payment_id = obj.get("metadata", {}).get("payment_id")
-                        if payment_id:
+                        if payment_id and await db.get(Payment, uuid.UUID(payment_id)):
                             await confirm_payment(
                                 db,
                                 uuid.UUID(payment_id),
@@ -79,15 +80,16 @@ async def process_events():
                         except (ValueError, TypeError, AttributeError):
                             continue
                     for user_id in sorted(users):
-                        if await db.get(User, user_id):
-                            await sync_subscription(db, user_id, commit=False)
+                        await sync_subscription(db, user_id, commit=False)
                 event.status = "processed"
                 event.last_error = None
+                event.payload = {}
                 await db.commit()
             except Exception as error:
                 await db.rollback()
                 event = await db.get(ProviderEvent, event_id)
                 event.last_error = type(error).__name__
+                event.payload = payload
                 await db.commit()
                 logger.warning(
                     "Billing event %s needs retry (%s)", event_id, type(error).__name__
@@ -254,10 +256,10 @@ async def reconcile_payments():
                         continue
                     result = await provider.checkout(payment, booking)
                     current = await db.get(Payment, payment.id, with_for_update=True)
-                    current.checkout_id, current.checkout_url = (
-                        result["id"],
-                        result.get("url"),
-                    )
+                    current.checkout_id = result["id"]
+                    await db.refresh(booking)
+                    if booking.status == "pending":
+                        current.checkout_url = result.get("url")
                     await db.commit()
                     payment.checkout_id = current.checkout_id
                 obj = await provider.retrieve(payment)
@@ -318,6 +320,8 @@ async def reconcile_processing_fees():
             ):
                 async with AsyncSessionLocal() as db:
                     record = await db.get(Payment, payment.id, with_for_update=True)
+                    if record is None:
+                        continue
                     record.actual_fee_minor = transaction["fee"]
                     record.actual_fee_currency = transaction["currency"].upper()
                     await db.commit()

@@ -31,7 +31,7 @@ class Subscription(Base):
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     user_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="RESTRICT"), index=True
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
     test_mode: Mapped[bool] = mapped_column(Boolean, nullable=False)
     provider: Mapped[str] = mapped_column(String(30))
@@ -47,7 +47,7 @@ class SubscriptionPurchase(Base):
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     user_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="RESTRICT")
+        ForeignKey("users.id", ondelete="CASCADE")
     )
     request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     amount_minor: Mapped[int] = mapped_column(BigInteger)
@@ -73,7 +73,7 @@ class PsychologistBilling(Base):
         CheckConstraint("hourly_net_minor > 0", name="ck_hourly_net_positive"),
     )
     user_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="RESTRICT"), primary_key=True
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
     hourly_net_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     currency: Mapped[str] = mapped_column(String(3))
@@ -129,13 +129,13 @@ class Booking(Base):
         ForeignKey("slots.id", ondelete="RESTRICT"), index=True
     )
     assignment_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("patient_assignments.id", ondelete="RESTRICT")
+        ForeignKey("patient_assignments.id", ondelete="SET NULL")
     )
-    patient_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="RESTRICT"), index=True
+    patient_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
-    psychologist_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="RESTRICT"), index=True
+    psychologist_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
     request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     booked_event_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -149,6 +149,8 @@ class Booking(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     outcome: Mapped[str | None] = mapped_column(String(40))
     finalized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retention_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    archived_payment_status: Mapped[str | None] = mapped_column(String(30))
 
 
 class Payment(Base):
@@ -215,9 +217,10 @@ class Earning(Base):
     booking_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("billing_bookings.id", ondelete="RESTRICT"), unique=True
     )
-    psychologist_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="RESTRICT"), index=True
+    psychologist_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
+    archived_transfer_minor: Mapped[int | None] = mapped_column(BigInteger)
     test_mode: Mapped[bool] = mapped_column(Boolean)
     net_minor: Mapped[int] = mapped_column(BigInteger)
     currency: Mapped[str] = mapped_column(String(3))

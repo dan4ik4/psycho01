@@ -11,7 +11,9 @@ import jwt
 import pytest
 from app.ai.services.ai_care_plan import (
     activate_care_plan_version,
+    complete_care_plan,
     create_care_plan,
+    create_new_care_plan_version,
     pause_care_plan,
 )
 from app.auth.deps import get_jwt_strategy
@@ -138,6 +140,7 @@ async def test_photos_upload_replace_delete_public_and_permissions(
         (b"not an image", "image/png", 422),
         (b"x" * (5 * 1024 * 1024 + 1), "image/jpeg", 413),
     ],
+    ids=["unsupported-type", "invalid-image", "over-size-limit"],
 )
 async def test_invalid_photos(domain, data, content_type, status):
     async with client() as http:
@@ -256,7 +259,7 @@ async def test_calendar_names_reservation_and_access(domain):
         ).status_code == 403
 
 
-async def test_free_recommendations_hide_instructions_and_respect_activation(domain):
+async def test_free_recommendations_stay_visible_after_pause_and_completion(domain):
     patient, psy, stranger, assignment, _ = domain
     async with AsyncSessionLocal() as db:
         _, version = await create_care_plan(
@@ -267,6 +270,9 @@ async def test_free_recommendations_hide_instructions_and_respect_activation(dom
         assert (await http.get(path, headers=await headers(patient))).status_code == 409
     async with AsyncSessionLocal() as db:
         await activate_care_plan_version(db, assignment.id, psy.id, version.id)
+        await create_new_care_plan_version(
+            db, assignment.id, psy.id, "PRIVATE DRAFT", "Unpublished text"
+        )
     async with client() as http:
         result = await http.get(path, headers=await headers(patient))
         assert (
@@ -284,10 +290,51 @@ async def test_free_recommendations_hide_instructions_and_respect_activation(dom
             json={"name": "Guided", "mode": "guided"},
         )
         assert guided.status_code == 403
+        purchase = await http.post(
+            "/api/v1/billing/mock/subscription",
+            headers=await headers(patient),
+            json={"request_id": str(uuid.uuid4())},
+        )
+        assert purchase.status_code == 200 and purchase.json()["guided_subscription_access"]
+        guided = await http.post(
+            "/api/v1/ai/conversations",
+            headers=await headers(patient),
+            json={"name": "Guided", "mode": "guided"},
+        )
+        assert guided.status_code == 201, guided.text
+        messages_path = f"/api/v1/ai/conversations/{guided.json()['id']}/messages"
     async with AsyncSessionLocal() as db:
         await pause_care_plan(db, assignment.id, psy.id, None)
     async with client() as http:
-        assert (await http.get(path, headers=await headers(patient))).status_code == 409
+        result = await http.get(path, headers=await headers(patient))
+        assert result.status_code == 200, result.text
+        assert result.json()["event_type"] == "paused"
+        assert result.json()["version_id"] == str(version.id)
+        assert result.json()["patient_recommendations"] == "Patient text"
+        assert "instructions_for_ai" not in result.json()
+        send = await http.post(
+            messages_path,
+            headers=await headers(patient),
+            json={"request_id": str(uuid.uuid4()), "content": "Test message"},
+        )
+        assert send.status_code == 409
+
+    async with AsyncSessionLocal() as db:
+        await complete_care_plan(db, assignment.id, psy.id, None)
+    async with client() as http:
+        result = await http.get(path, headers=await headers(patient))
+        assert result.status_code == 200, result.text
+        assert result.json()["event_type"] == "completed"
+        assert result.json()["version_id"] == str(version.id)
+        assert result.json()["patient_recommendations"] == "Patient text"
+        assert "instructions_for_ai" not in result.json()
+        assert (await http.get(path, headers=await headers(stranger))).status_code == 403
+        send = await http.post(
+            messages_path,
+            headers=await headers(patient),
+            json={"request_id": str(uuid.uuid4()), "content": "Test message"},
+        )
+        assert send.status_code == 409
 
 
 async def test_schedule_datetime_errors_creation_removal_and_roles(domain):

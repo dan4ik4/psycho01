@@ -38,8 +38,10 @@ def verify_stripe_event(body, signature):
 
 
 class StripeConnectProvider:
-    async def request(self, method, path, *, data=None, key=None, params=None):
-        if not settings.BILLING_LIVE_ENABLED or not settings.STRIPE_SECRET_KEY:
+    async def request(
+        self, method, path, *, data=None, key=None, params=None, account_cleanup=False
+    ):
+        if not settings.STRIPE_SECRET_KEY or not (settings.BILLING_LIVE_ENABLED or account_cleanup):
             raise BillingError(
                 "live_billing_disabled",
                 "Live payments require explicit configuration",
@@ -57,6 +59,8 @@ class StripeConnectProvider:
                     params=params,
                     headers=headers,
                 )
+                if account_cleanup and response.status_code == 404:
+                    return None
                 response.raise_for_status()
                 return response.json()
         except (httpx.HTTPError, ValueError) as error:
@@ -66,6 +70,14 @@ class StripeConnectProvider:
                 "Payment provider request failed; retry or reconcile",
                 status_code=502,
             ) from error
+
+    async def remove_express_account(self, account_id):
+        account = await self.request("GET", f"accounts/{account_id}", account_cleanup=True)
+        if account is None:
+            return
+        if account.get("type") != "express":
+            raise BillingError("provider_review", "Stripe account must be reviewed", status_code=409)
+        await self.request("DELETE", f"accounts/{account_id}", account_cleanup=True)
 
     async def checkout(self, payment, booking):
         return await self.request(
