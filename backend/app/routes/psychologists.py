@@ -1,6 +1,5 @@
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_psychologist
@@ -9,7 +8,7 @@ from app.db.deps import get_db
 from app.models.user import User
 from app.schemas.psychologists import PsychologistListOut
 from app.schemas.user import PsychologistUpdate, UserRead
-from app.services.avatar import image_path, replace_avatar
+from app.services.avatar import get_public_avatar_path, replace_avatar
 
 router = APIRouter(prefix="/psychologists", tags=["psychologists"])
 
@@ -44,16 +43,7 @@ async def delete_photo(
     description="Public sanitized profile photo; only current photos of active psychologists are served.",
 )
 async def get_photo(filename: str, db: AsyncSession = Depends(get_db)):
-    path = image_path(filename)
-    owner = await db.scalar(
-        select(User.id).where(
-            User.avatar_filename == filename,
-            User.is_active.is_(True),
-            User.is_psychologist.is_(True),
-        )
-    )
-    if owner is None or not path.is_file():
-        raise HTTPException(404, "Photo not found")
+    path = await get_public_avatar_path(db, filename)
     return FileResponse(
         path,
         media_type="image/webp",

@@ -1,10 +1,16 @@
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
+from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.billing.errors import BillingError
 from app.billing.models import PricingPolicy, PsychologistBilling
+from app.core.errors import NotFoundError
 from app.core.settings import settings
+from app.crud.slot import get_slot_by_id
+from app.models.user import User
 
 
 def calculate_quote(hourly_net_minor, seconds, currency, rates):
@@ -114,3 +120,48 @@ async def quote_slot(db, slot):
     )
     quote["policy_id"] = policy_id
     return quote
+
+
+async def quote_slot_by_id(db: AsyncSession, slot_id: UUID) -> dict:
+    slot = await get_slot_by_id(db, slot_id)
+    if not slot or slot.psychologist_id is None:
+        raise NotFoundError("Slot not found")
+    psychologist = await db.get(User, slot.psychologist_id)
+    if not psychologist or not psychologist.is_active:
+        raise NotFoundError("Slot not found")
+    return await quote_slot(db, slot)
+
+
+async def psychologist_rate(db: AsyncSession, user_id: UUID) -> dict:
+    result = await db.get(PsychologistBilling, user_id)
+    return dict(
+        hourly_net_minor=result.hourly_net_minor if result else None,
+        currency=result.currency if result else settings.BILLING_CURRENCY,
+        test_mode=settings.BILLING_TEST_MODE,
+        connected=settings.BILLING_TEST_MODE
+        or bool(result and result.charges_enabled and result.payouts_enabled),
+    )
+
+
+async def set_psychologist_rate(
+    db: AsyncSession, user_id: UUID, hourly_net_minor: int
+) -> dict:
+    await db.execute(
+        insert(PsychologistBilling)
+        .values(
+            user_id=user_id,
+            hourly_net_minor=hourly_net_minor,
+            currency=settings.BILLING_CURRENCY,
+            charges_enabled=False,
+            payouts_enabled=False,
+        )
+        .on_conflict_do_update(
+            index_elements=[PsychologistBilling.user_id],
+            set_={
+                "hourly_net_minor": hourly_net_minor,
+                "currency": settings.BILLING_CURRENCY,
+            },
+        )
+    )
+    await db.commit()
+    return await psychologist_rate(db, user_id)

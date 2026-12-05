@@ -1,22 +1,19 @@
 import hmac
 import uuid
-from datetime import datetime
 from typing import Literal
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import func, select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import current_active_user, require_psychologist, require_superuser
 from app.billing.access import access_summary, lock_account
+from app.billing.earnings import psychologist_earnings
 from app.billing.errors import BillingError
-from app.billing.events import billing_event_payload
+from app.billing.events import save_provider_event
 from app.billing.models import (
     Booking,
-    Earning,
     MoneyOperation,
     Payment,
     PricingPolicy,
@@ -25,7 +22,7 @@ from app.billing.models import (
     Subscription,
     now,
 )
-from app.billing.pricing import quote_slot
+from app.billing.pricing import psychologist_rate, quote_slot_by_id, set_psychologist_rate
 from app.billing.providers.stripe_connect import (
     StripeConnectProvider,
     verify_stripe_event,
@@ -211,14 +208,7 @@ async def expire_mock(
 async def profile(
     db: AsyncSession = Depends(get_db), user: User = Depends(require_psychologist)
 ):
-    result = await db.get(PsychologistBilling, user.id)
-    return dict(
-        hourly_net_minor=result.hourly_net_minor if result else None,
-        currency=result.currency if result else settings.BILLING_CURRENCY,
-        test_mode=settings.BILLING_TEST_MODE,
-        connected=settings.BILLING_TEST_MODE
-        or bool(result and result.charges_enabled and result.payouts_enabled),
-    )
+    return await psychologist_rate(db, user.id)
 
 
 @router.patch(
@@ -231,25 +221,7 @@ async def set_rate(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_psychologist),
 ):
-    await db.execute(
-        insert(PsychologistBilling)
-        .values(
-            user_id=user.id,
-            hourly_net_minor=data.hourly_net_minor,
-            currency=settings.BILLING_CURRENCY,
-            charges_enabled=False,
-            payouts_enabled=False,
-        )
-        .on_conflict_do_update(
-            index_elements=[PsychologistBilling.user_id],
-            set_={
-                "hourly_net_minor": data.hourly_net_minor,
-                "currency": settings.BILLING_CURRENCY,
-            },
-        )
-    )
-    await db.commit()
-    return await profile(db, user)
+    return await set_psychologist_rate(db, user.id, data.hourly_net_minor)
 
 
 @router.post(
@@ -334,15 +306,7 @@ async def quote(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(current_active_user),
 ):
-    from app.crud.slot import get_slot_by_id
-
-    slot = await get_slot_by_id(db, slot_id)
-    if not slot or slot.psychologist_id is None:
-        raise NotFoundError("Slot not found")
-    psychologist = await db.get(User, slot.psychologist_id)
-    if not psychologist or not psychologist.is_active:
-        raise NotFoundError("Slot not found")
-    return await quote_slot(db, slot)
+    return await quote_slot_by_id(db, slot_id)
 
 
 @router.get("/bookings")
@@ -441,71 +405,7 @@ async def earnings(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_psychologist),
 ):
-    local = now().astimezone(ZoneInfo(settings.BILLING_TIMEZONE))
-    year, month = year or local.year, month or local.month
-    try:
-        start = datetime(year, month, 1, tzinfo=local.tzinfo)
-        end = (
-            datetime(year + 1, 1, 1, tzinfo=local.tzinfo)
-            if month == 12
-            else datetime(year, month + 1, 1, tzinfo=local.tzinfo)
-        )
-    except ValueError:
-        raise BillingError("invalid_period", "Invalid year/month", status_code=400)
-    rows = (
-        await db.execute(
-            select(
-                Earning.currency, func.sum(Earning.net_minor), func.count(Earning.id)
-            )
-            .where(
-                Earning.psychologist_id == user.id,
-                Earning.test_mode == settings.BILLING_TEST_MODE,
-                Earning.created_at >= start,
-                Earning.created_at < end,
-            )
-            .group_by(Earning.currency)
-        )
-    ).all()
-    transferred = dict(
-        (
-            await db.execute(
-                select(
-                    Earning.currency,
-                    func.sum(func.coalesce(Earning.archived_transfer_minor, MoneyOperation.amount_minor, 0)),
-                )
-                .outerjoin(Payment, Payment.booking_id == Earning.booking_id)
-                .outerjoin(
-                    MoneyOperation,
-                    (MoneyOperation.payment_id == Payment.id)
-                    & (MoneyOperation.kind == "transfer")
-                    & (MoneyOperation.status == "succeeded"),
-                )
-                .where(
-                    Earning.psychologist_id == user.id,
-                    Earning.test_mode == settings.BILLING_TEST_MODE,
-                    Earning.created_at >= start,
-                    Earning.created_at < end,
-                )
-                .group_by(Earning.currency)
-            )
-        ).all()
-    )
-    return {
-        "year": year,
-        "month": month,
-        "timezone": settings.BILLING_TIMEZONE,
-        "test_mode": settings.BILLING_TEST_MODE,
-        "totals": [
-            dict(
-                currency=c,
-                earned_net_minor=int(n),
-                sessions=count,
-                transferred_minor=int(transferred.get(c, 0)),
-            )
-            for c, n, count in rows
-        ],
-        "bank_payouts": "Managed by the connected account; a transfer is not a bank payout",
-    }
+    return await psychologist_earnings(db, user.id, year, month)
 
 
 @router.get("/admin/operations")
@@ -603,26 +503,6 @@ async def run_jobs(
     return {"finalized": finalized}
 
 
-async def save_event(db, provider, external_id, payload):
-    if not isinstance(external_id, str) or not external_id or len(external_id) > 200:
-        raise BillingError("invalid_event", "Invalid event ID", status_code=400)
-    await db.execute(
-        insert(ProviderEvent)
-        .values(
-            id=uuid.uuid4(),
-            provider=provider,
-            external_id=external_id,
-            payload=billing_event_payload(provider, payload),
-            status="pending",
-            created_at=now(),
-        )
-        .on_conflict_do_nothing(
-            index_elements=[ProviderEvent.provider, ProviderEvent.external_id]
-        )
-    )
-    await db.commit()
-
-
 @router.post("/webhooks/stripe")
 async def stripe_webhook(request: Request, db: AsyncSession = Depends(get_db)):
     if settings.BILLING_TEST_MODE:
@@ -633,7 +513,7 @@ async def stripe_webhook(request: Request, db: AsyncSession = Depends(get_db)):
     event = verify_stripe_event(body, request.headers.get("stripe-signature", ""))
     if not event.get("livemode"):
         return {"ignored": "sandbox"}
-    await save_event(db, "stripe", event.get("id"), event)
+    await save_provider_event(db, "stripe", event.get("id"), event)
     return {"received": True}
 
 
@@ -655,7 +535,7 @@ async def revenuecat_webhook(request: Request, db: AsyncSession = Depends(get_db
         event = payload["event"]
         if event.get("environment") == "SANDBOX":
             return {"ignored": "sandbox"}
-        await save_event(db, "revenuecat", event.get("id"), payload)
+        await save_provider_event(db, "revenuecat", event.get("id"), payload)
     except (ValueError, KeyError, TypeError, AttributeError):
         raise BillingError("invalid_event", "Invalid event body", status_code=400)
     return {"received": True}

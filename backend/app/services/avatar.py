@@ -12,6 +12,7 @@ from app.models.user import User
 from fastapi import HTTPException, UploadFile
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 MAX_BYTES = 5 * 1024 * 1024
@@ -24,6 +25,20 @@ def image_path(filename):
     if not re.fullmatch(r"[0-9a-f]{32}\.webp", filename):
         raise HTTPException(404, "Photo not found")
     return Path(settings.AVATAR_STORAGE_DIR) / filename
+
+
+async def get_public_avatar_path(db: AsyncSession, filename: str) -> Path:
+    path = image_path(filename)
+    owner = await db.scalar(
+        select(User.id).where(
+            User.avatar_filename == filename,
+            User.is_active.is_(True),
+            User.is_psychologist.is_(True),
+        )
+    )
+    if owner is None or not path.is_file():
+        raise HTTPException(404, "Photo not found")
+    return path
 
 
 def normalize_image(data, content_type):

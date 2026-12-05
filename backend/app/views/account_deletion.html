@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Удаление аккаунта Oakle</title></head>
+<body><main>
+<h1>Удаление аккаунта Oakle</h1>
+<p>Подтвердите почту, чтобы удалить аккаунт без установки приложения.</p>
+<p>Профиль, фото, личные чаты и связанные рекомендации будут удалены.
+Будущие сеансы будут отменены. В истории второго участника останутся сведения о сеансе
+с подписью «Удалённый аккаунт».</p>
+<p>Oakle хранит платёжные документы до завершения расчётов и ещё $days дн.
+после этого. Срок хранения данных у платёжных провайдеров может отличаться.</p>
+<p>Чтобы остановить продление подписки, откройте
+<a href="https://apps.apple.com/account/subscriptions">подписки App Store</a> или
+<a href="https://play.google.com/store/account/subscriptions">подписки Google Play</a>.</p>
+$notice
+<h2>Получить код</h2>
+<form action="/delete-account/code" method="post">
+<label>Почта аккаунта <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+<button type="submit">Отправить код</button>
+</form>
+<h2>Подтвердить удаление</h2>
+<form action="/delete-account/confirm" method="post">
+<label>Почта аккаунта <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+<label>Код из письма <input name="code" autocomplete="one-time-code" minlength="32" maxlength="32" required></label>
+<button type="submit">Удалить аккаунт</button>
+</form>
+<h2>Проверить статус</h2>
+<form action="/delete-account/status" method="post">
+<label>Номер запроса <input name="receipt" minlength="36" maxlength="36" required></label>
+<button type="submit">Проверить</button>
+</form></main></body></html>
