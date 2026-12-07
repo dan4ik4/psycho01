@@ -73,7 +73,7 @@ def get_forgot_password_email_key(
     "/forgot-password",
     status_code=status.HTTP_202_ACCEPTED,
     name="reset:forgot_password",
-    description="Accepts email. Sends an oakle://reset-password?token=... link for an active account. Returns 202 even for an unknown email. Token lifetime: 1 hour.",
+    description="Accepts email. Sends the configured password reset link for an active account. Returns 202 even for an unknown email. Token lifetime: 1 hour.",
 )
 @limiter.limit(
     settings.AUTH_FORGOT_PASSWORD_IP_RATE_LIMIT,

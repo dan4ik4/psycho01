@@ -12,13 +12,17 @@ FastAPI + PostgreSQL. Актуальный контракт для прилож�
 BILLING_CURRENCY=USD
 SUBSCRIPTION_PRICE_MINOR=900
 SUBSCRIPTION_DAYS=30
-PASSWORD_RESET_URL=oakle://reset-password
+PASSWORD_RESET_URL=https://api.oakle.app/reset-password
 PUBLIC_BASE_URL=https://api.oakle.app
 AVATAR_STORAGE_DIR=/var/lib/psycho01/avatars
 ACCOUNT_DELETION_FINANCIAL_RETENTION_DAYS=0
 ```
 
 Каталог фотографий должен быть постоянным, доступным пользователю сервиса для записи и включённым в резервное копирование. В reverse proxy разрешить multipart до 6 MiB (сам файл ограничен 5 MiB). Для локального запуска указать локальный `PUBLIC_BASE_URL`.
+
+## Ссылки сброса пароля
+
+Для HTTPS-ссылок подключите `backend/deploy/app-links/nginx.conf` в HTTPS-блоке Nginx для `api.oakle.app`. Проверьте конфигурацию через `nginx -t`, перезагрузите Nginx и убедитесь, что `/.well-known/assetlinks.json` отдаётся без редиректа. После этого задайте HTTPS-адрес в `PASSWORD_RESET_URL` и перезапустите бэкенд. Отпечаток в файле привязки должен совпадать с сертификатом установленной Android-сборки.
 
 ## Тестовые режимы
 

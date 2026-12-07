@@ -2246,7 +2246,7 @@
           "auth"
         ],
         "summary": "Reset:Forgot Password",
-        "description": "Accepts email. Sends an oakle://reset-password?token=... link for an active account. Returns 202 even for an unknown email. Token lifetime: 1 hour.",
+        "description": "Accepts email. Sends the configured password reset link for an active account. Returns 202 even for an unknown email. Token lifetime: 1 hour.",
         "operationId": "reset_forgot_password_api_v1_auth_forgot_password_post",
         "requestBody": {
           "content": {
