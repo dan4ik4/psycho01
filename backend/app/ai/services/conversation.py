@@ -152,6 +152,7 @@ async def rename_conversation(
         session=db,
         conversation_id=conversation_id,
         patient_id=user.id,
+        for_update=True,
     )
 
     if conversation is None:
@@ -196,3 +197,23 @@ async def get_conversation_with_messages(
 
     return conversation
 
+
+async def delete_conversation(
+    db: AsyncSession,
+    user: User,
+    conversation_id: uuid.UUID,
+) -> None:
+    if user.is_psychologist:
+        raise ForbiddenError("Only patients can delete AI conversations")
+
+    conversation = await get_ai_conversation_for_patient(
+        session=db,
+        conversation_id=conversation_id,
+        patient_id=user.id,
+        for_update=True,
+    )
+    if conversation is None:
+        raise NotFoundError("Conversation not found")
+
+    await db.delete(conversation)
+    await db.commit()

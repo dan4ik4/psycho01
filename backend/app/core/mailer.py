@@ -6,7 +6,9 @@ import resend
 from app.core.settings import settings
 
 
-async def send_email(to: str, subject: str, text: str) -> None:
+async def send_email(
+    to: str, subject: str, text: str, *, html: str | None = None
+) -> None:
     if settings.EMAIL_TEST_MODE:
         # Suppress delivery only when email testing is enabled.
         return
@@ -18,6 +20,9 @@ async def send_email(to: str, subject: str, text: str) -> None:
         "subject": subject,
         "text": text,
     }
+
+    if html is not None:
+        params["html"] = html
 
     result = await asyncio.to_thread(resend.Emails.send, params)
     if isinstance(result, dict) and result.get("id"):

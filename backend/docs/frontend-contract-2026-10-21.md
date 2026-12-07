@@ -17,6 +17,18 @@
 - `POST /slots/{slot_id}/book` — передайте `request_id` и `expected_quote` с полями `amount_minor`, `currency` и `test_mode` из показанного расчёта. Если цена или режим изменились, сервер возвращает HTTP 409 с `code: "price_changed"` до создания резерва. Запросите свежий расчёт и предложите пациенту подтвердить его.
 - Успешный резерв имеет `status: "pending"` и фиксирует расчёт в `quote`. В тестовом режиме `POST /billing/mock/bookings/{booking_id}/pay` с `{"outcome":"success"}` переводит его в `confirmed`. В рабочем режиме `POST /billing/bookings/{booking_id}/checkout` возвращает `checkout_url`. Запись считается подтверждённой после появления в `GET /slots/booked`.
 
+## Вход
+
+`POST /auth/jwt/login` принимает `username` (email) и `password` в форме `application/x-www-form-urlencoded`.
+
+При HTTP 400 выбирайте сообщение по строке `detail`.
+
+- `LOGIN_USER_NOT_FOUND` — «Неверный логин».
+- `LOGIN_BAD_PASSWORD` — «Неверный пароль».
+- `LOGIN_BAD_CREDENTIALS` — «Не удалось войти. Проверьте email и пароль» для неактивного аккаунта.
+
+При HTTP 422 запрос не прошёл валидацию формы. При HTTP 429 превышен лимит попыток входа.
+
 ## Сброс пароля
 
 `POST /auth/forgot-password`: `{"email":"user@example.com"}`. Успех — 202, в том числе для неизвестного адреса (защита от перечисления аккаунтов).

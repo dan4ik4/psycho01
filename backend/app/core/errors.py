@@ -2,6 +2,12 @@ class AppError(Exception):
     status_code = 400
 
 
+class LoginError(AppError):
+    USER_NOT_FOUND = "LOGIN_USER_NOT_FOUND"
+    BAD_PASSWORD = "LOGIN_BAD_PASSWORD"
+    BAD_CREDENTIALS = "LOGIN_BAD_CREDENTIALS"
+
+
 class ValidationError(AppError):
     status_code = 400
 

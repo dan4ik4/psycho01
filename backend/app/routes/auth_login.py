@@ -1,12 +1,12 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi_users.authentication import Strategy
-from fastapi_users.manager import BaseUserManager
-from fastapi_users.router.common import ErrorCode, ErrorModel
+from fastapi_users.router.common import ErrorModel
 
-from app.auth.deps import auth_backend, fastapi_users, get_user_manager
+from app.auth.deps import UserManager, auth_backend, fastapi_users, get_user_manager
+from app.core.errors import LoginError
 from app.core.rate_limiter import limiter
 from app.core.settings import settings
 from app.models.user import User
@@ -24,15 +24,24 @@ login_responses = {
         "content": {
             "application/json": {
                 "examples": {
-                    ErrorCode.LOGIN_BAD_CREDENTIALS: {
-                        "summary": "Bad credentials or inactive user",
-                        "value": {
-                            "detail": ErrorCode.LOGIN_BAD_CREDENTIALS,
-                        },
+                    LoginError.USER_NOT_FOUND: {
+                        "summary": "No account matches the email",
+                        "value": {"detail": LoginError.USER_NOT_FOUND},
+                    },
+                    LoginError.BAD_PASSWORD: {
+                        "summary": "Incorrect password",
+                        "value": {"detail": LoginError.BAD_PASSWORD},
+                    },
+                    LoginError.BAD_CREDENTIALS: {
+                        "summary": "Inactive account",
+                        "value": {"detail": LoginError.BAD_CREDENTIALS},
                     },
                 },
             },
         },
+    },
+    status.HTTP_429_TOO_MANY_REQUESTS: {
+        "description": "Too many login attempts",
     },
     **auth_backend.transport.get_openapi_login_responses_success(),
 }
@@ -54,20 +63,14 @@ logout_responses = {
 async def login(
     request: Request,
     credentials: OAuth2PasswordRequestForm = Depends(),
-    user_manager: BaseUserManager[User, uuid.UUID] = Depends(
-        get_user_manager,
-    ),
+    user_manager: UserManager = Depends(get_user_manager),
     strategy: Strategy[User, uuid.UUID] = Depends(
         auth_backend.get_strategy,
     ),
 ):
-    user = await user_manager.authenticate(credentials)
-
-    if user is None or not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=ErrorCode.LOGIN_BAD_CREDENTIALS,
-        )
+    user = await user_manager.authenticate_for_login(
+        credentials.username, credentials.password
+    )
 
     response = await auth_backend.login(
         strategy,

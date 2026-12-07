@@ -1,4 +1,5 @@
 import uuid
+from html import escape
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import Depends, HTTPException, status
@@ -14,6 +15,8 @@ from fastapi_users_db_sqlalchemy import SQLAlchemyUserDatabase
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
+from app.core.email import normalize_email
+from app.core.errors import LoginError
 from app.core.mailer import send_email
 from app.core.settings import settings
 from app.db.deps import get_db
@@ -30,6 +33,25 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
     reset_password_token_secret: SecretType = settings.JWT_SECRET
     verification_token_secret: SecretType = settings.JWT_SECRET
 
+    async def authenticate_for_login(self, email: str, password: str) -> User:
+        try:
+            user = await self.get_by_email(normalize_email(email))
+        except exceptions.UserNotExists:
+            raise LoginError(LoginError.USER_NOT_FOUND) from None
+
+        if not user.is_active:
+            raise LoginError(LoginError.BAD_CREDENTIALS)
+
+        verified, updated_hash = self.password_helper.verify_and_update(
+            password, user.hashed_password
+        )
+        if not verified:
+            raise LoginError(LoginError.BAD_PASSWORD)
+        if updated_hash is not None:
+            await self.user_db.update(user, {"hashed_password": updated_hash})
+
+        return user
+
     async def on_after_register(self, user: User, request: Request | None = None):
         return
 
@@ -43,13 +65,29 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
             (parts.scheme, parts.netloc, parts.path, urlencode(query), "")
         )
 
+        reset_link_html = escape(reset_link)
+        footer = (
+            f"Ссылка действует {self.reset_password_token_lifetime_seconds // 60} минут. "
+            "Если вы не запрашивали сброс, просто проигнорируйте письмо."
+        )
         await send_email(
             to=user.email,
             subject="Сброс пароля",
             text=(
-                f"Чтобы сбросить пароль, перейдите по ссылке:\n\n"
+                "Чтобы сбросить пароль, перейдите по ссылке:\n\n"
                 f"{reset_link}\n\n"
-                "Если вы не запрашивали сброс — просто проигнорируйте письмо."
+                f"{footer}"
+            ),
+            html=(
+                "<p>Чтобы сбросить пароль, нажмите кнопку ниже.</p>"
+                f'<p><a href="{reset_link_html}" '
+                'style="display:inline-block;padding:12px 20px;'
+                'background-color:#2f5b49;color:#fff;text-decoration:none;'
+                'font-weight:bold;border-radius:8px">'
+                "Сменить пароль в Oakle</a></p>"
+                "<p>Если кнопка не открывается, скопируйте ссылку:<br>"
+                f'<a href="{reset_link_html}">{reset_link_html}</a></p>'
+                f"<p>{footer}</p>"
             ),
         )
 

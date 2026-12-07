@@ -6,14 +6,17 @@ from datetime import timedelta
 
 import httpx
 import pytest
-from sqlalchemy import select
-
+from app.ai.crud.conversation import create_ai_conversation
+from app.ai.crud.message import create_ai_message
+from app.ai.models.conversation import AiConversationMode
+from app.ai.models.message import AiMessage, AiMessageRole
 from app.auth.deps import get_jwt_strategy
 from app.billing.jobs import process_operations
-from app.billing.models import now
-from app.billing.models import MoneyOperation, PricingPolicy
+from app.billing.models import MoneyOperation, PricingPolicy, now
 from app.db.session import AsyncSessionLocal
 from app.main import app
+from app.models.patient_assignment import PatientAssignment
+from sqlalchemy import select
 
 
 async def headers(user):
@@ -221,6 +224,63 @@ async def test_ai_http_quota_and_subscription(domain):
             "plan"
         ] == "free"
         assert len((await client.get(path)).json()["messages"]) == 8
+
+
+async def test_patient_can_delete_guided_chat_without_a_subscription(domain):
+    patient, psychologist, other_patient, assignment, _ = domain
+    async with AsyncSessionLocal() as db:
+        chat = await create_ai_conversation(
+            db,
+            patient.id,
+            "Old guided chat",
+            AiConversationMode.GUIDED,
+            assignment_id=assignment.id,
+        )
+        message = await create_ai_message(
+            db, chat.id, AiMessageRole.USER, "Saved message"
+        )
+        chat_id, message_id = chat.id, message.id
+        await db.commit()
+
+    owner_headers = await headers(patient)
+    conversations = "/api/v1/ai/conversations"
+    path = f"{conversations}/{chat_id}"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        assert (await client.delete(path)).status_code == 401
+        assert (
+            await client.delete(path, headers=await headers(psychologist))
+        ).status_code == 403
+        foreign = await client.delete(path, headers=await headers(other_patient))
+        missing = await client.delete(
+            f"{conversations}/{uuid.uuid4()}", headers=owner_headers
+        )
+        assert foreign.status_code == missing.status_code == 404
+        assert foreign.json() == missing.json()
+        assert (await client.get(path, headers=owner_headers)).status_code == 200
+
+        results = await asyncio.gather(
+            client.delete(path, headers=owner_headers),
+            client.delete(path, headers=owner_headers),
+        )
+        deleted, repeated = sorted(results, key=lambda response: response.status_code)
+        assert deleted.status_code == 204 and deleted.content == b""
+        assert repeated.status_code == 404 and repeated.json() == missing.json()
+
+        listed = await client.get(conversations, headers=owner_headers)
+        assert listed.status_code == 200 and listed.json() == []
+        assert (await client.get(path, headers=owner_headers)).status_code == 404
+        send = await client.post(
+            path + "/messages",
+            headers=owner_headers,
+            json={"content": "After deletion", "request_id": str(uuid.uuid4())},
+        )
+        assert send.status_code == 404, send.text
+
+    async with AsyncSessionLocal() as db:
+        assert await db.get(AiMessage, message_id) is None
+        assert await db.get(PatientAssignment, assignment.id) is not None
 
 
 async def test_full_refund_includes_all_fees_and_price_is_frozen(domain):

@@ -1,23 +1,25 @@
-from fastapi import APIRouter, Depends, status
-from sqlalchemy.ext.asyncio import AsyncSession
 import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.schemas.conversation import (
     AiConversationCreate,
-    AiConversationOut,
     AiConversationDetailOut,
+    AiConversationOut,
     AiConversationRename,
 )
 from app.ai.services.conversation import (
     create_conversation,
-    get_my_conversations,
+    delete_conversation,
     get_conversation_with_messages,
+    get_my_conversations,
     rename_conversation,
 )
 from app.auth.deps import current_active_user
 from app.db.deps import get_db
 from app.models.user import User
-
 
 router = APIRouter(
     prefix="/conversations",
@@ -87,4 +89,27 @@ async def get_ai_conversation_endpoint(
         user=user,
         conversation_id=conversation_id,
     )
-    
+
+
+@router.delete(
+    "/{conversation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    description=(
+        "Delete the current patient's chat and all its messages. "
+        "An active subscription is not required."
+    ),
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Only patients can delete AI conversations"},
+        404: {
+            "description": "Missing, already deleted, or owned by another patient"
+        },
+    },
+)
+async def delete_ai_conversation_endpoint(
+    conversation_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[User, Depends(current_active_user)],
+) -> None:
+    await delete_conversation(db=db, user=user, conversation_id=conversation_id)

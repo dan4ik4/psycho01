@@ -1,9 +1,9 @@
 """Client-facing contracts, privacy and password reset, with no external sends."""
 
 import io
-import re
 import uuid
 from datetime import timedelta
+from html import escape
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -37,22 +37,37 @@ def client():
     )
 
 
-async def test_reset_link_expiry_replay_and_password_rules(domain, monkeypatch):
+@pytest.mark.parametrize(
+    "base_url",
+    ["oakle://reset-password", "https://api.oakle.app/reset-password?source=email"],
+)
+async def test_reset_link_expiry_replay_and_password_rules(domain, monkeypatch, base_url):
     sent = []
 
-    async def capture(**kwargs):
-        sent.append(kwargs)
+    def capture(params):
+        sent.append(params)
+        return {"id": "test-reset-email"}
 
-    monkeypatch.setattr("app.auth.deps.send_email", capture)
-    monkeypatch.setattr(settings, "PASSWORD_RESET_URL", "oakle://reset-password")
+    monkeypatch.setattr("app.core.mailer.resend.Emails.send", capture)
+    monkeypatch.setattr(settings, "EMAIL_TEST_MODE", False)
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "local-test-key")
+    monkeypatch.setattr(settings, "PASSWORD_RESET_URL", base_url)
     async with client() as http:
         response = await http.post(
             "/api/v1/auth/forgot-password", json={"email": domain[0].email}
         )
         assert response.status_code == 202 and len(sent) == 1
-        link = re.search(r"oakle://\S+", sent[0]["text"])[0]
+        email = sent[0]
+        assert email["to"] == [domain[0].email]
+        link = next(
+            line for line in email["text"].splitlines() if line.startswith(base_url)
+        )
+        escaped_link = escape(link)
+        assert f'href="{escaped_link}"' in email["html"]
+        assert "Сменить пароль в Oakle</a>" in email["html"]
+        assert f">{escaped_link}</a>" in email["html"]
+        assert "Ссылка действует 60 минут." in email["html"]
         parts = urlsplit(link)
-        assert parts.netloc == "reset-password"
         token = parse_qs(parts.query)["token"][0]
         payload = jwt.decode(token, options={"verify_signature": False})
         assert 3500 <= payload["exp"] - now().timestamp() <= 3600

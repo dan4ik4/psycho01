@@ -7,7 +7,10 @@ from datetime import timedelta
 import httpx
 from app.auth.deps import get_jwt_strategy
 from app.billing.models import now
+from app.db.session import AsyncSessionLocal
 from app.main import app
+from app.models.user import User
+from pwdlib.hashers.bcrypt import BcryptHasher
 
 
 async def auth(user):
@@ -52,6 +55,49 @@ async def test_registration_confirmation_and_real_login(monkeypatch):
             headers={"Authorization": "Bearer " + login.json()["access_token"]},
         )
         assert me.status_code == 200 and me.json()["email"] == data["email"]
+
+
+async def test_login_distinguishes_email_and_password_errors(domain):
+    patient, _, inactive, _, _ = domain
+    password = secrets.token_urlsafe(32)
+    old_hash = BcryptHasher().hash(password)
+    async with AsyncSessionLocal() as db:
+        registered_user = await db.get(User, patient.id)
+        registered_user.hashed_password = old_hash
+        inactive_user = await db.get(User, inactive.id)
+        inactive_user.is_active = False
+        inactive_user.hashed_password = old_hash
+        await db.commit()
+
+    endpoint = "/api/v1/auth/jwt/login"
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.2", 1234))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for email, supplied_password, detail in (
+            ("nobody@example.com", password, "LOGIN_USER_NOT_FOUND"),
+            (patient.email, "incorrect", "LOGIN_BAD_PASSWORD"),
+            (inactive.email, password, "LOGIN_BAD_CREDENTIALS"),
+        ):
+            response = await client.post(
+                endpoint, data={"username": email, "password": supplied_password}
+            )
+            assert response.status_code == 400
+            assert response.json() == {"detail": detail}
+
+        missing_password = await client.post(endpoint, data={"username": patient.email})
+        assert missing_password.status_code == 422
+
+        success = await client.post(
+            endpoint, data={"username": f" {patient.email.upper()} ", "password": password}
+        )
+        assert success.status_code == 200 and success.json()["access_token"]
+
+        invalid_credentials = {"username": patient.email, "password": "incorrect"}
+        assert (await client.post(endpoint, data=invalid_credentials)).status_code == 400
+        assert (await client.post(endpoint, data=invalid_credentials)).status_code == 429
+
+    async with AsyncSessionLocal() as db:
+        registered_user = await db.get(User, patient.id)
+        assert registered_user.hashed_password.startswith("$argon2")
 
 
 async def test_profile_cannot_elevate_privileges_and_slot_validation(domain):

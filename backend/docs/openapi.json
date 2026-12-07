@@ -2175,8 +2175,20 @@
                   "$ref": "#/components/schemas/ErrorModel"
                 },
                 "examples": {
+                  "LOGIN_USER_NOT_FOUND": {
+                    "summary": "No account matches the email",
+                    "value": {
+                      "detail": "LOGIN_USER_NOT_FOUND"
+                    }
+                  },
+                  "LOGIN_BAD_PASSWORD": {
+                    "summary": "Incorrect password",
+                    "value": {
+                      "detail": "LOGIN_BAD_PASSWORD"
+                    }
+                  },
                   "LOGIN_BAD_CREDENTIALS": {
-                    "summary": "Bad credentials or inactive user",
+                    "summary": "Inactive account",
                     "value": {
                       "detail": "LOGIN_BAD_CREDENTIALS"
                     }
@@ -2184,6 +2196,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Too many login attempts"
           },
           "422": {
             "description": "Validation Error",
@@ -2703,6 +2718,55 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "AI conversations"
+        ],
+        "summary": "Delete Ai Conversation Endpoint",
+        "description": "Delete the current patient's chat and all its messages. An active subscription is not required.",
+        "operationId": "delete_ai_conversation_endpoint_api_v1_ai_conversations__conversation_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Only patients can delete AI conversations"
+          },
+          "404": {
+            "description": "Missing, already deleted, or owned by another patient"
           },
           "422": {
             "description": "Validation Error",

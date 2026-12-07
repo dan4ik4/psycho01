@@ -1,0 +1,17 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "<APPLE_TEAM_ID>.app.oakle.mobile"
+        ],
+        "components": [
+          {
+            "/": "/reset-password*",
+            "comment": "Открывать ссылки сброса пароля в Oakle"
+          }
+        ]
+      }
+    ]
+  }
+}
