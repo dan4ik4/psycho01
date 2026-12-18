@@ -31,6 +31,7 @@ from app.models.slot import Slot
 from app.models.slot_event import SlotEvent, SlotEventType
 from app.models.user import User
 from app.schemas.account_deletion import AccountDeletionPolicy, AccountDeletionStatus
+from app.services.auth_session import revoke_all_sessions
 from app.services.lesson_finalization_service import finalize_booked_session
 
 logger = logging.getLogger(__name__)
@@ -170,6 +171,7 @@ async def _accept_deletion(db, user: User) -> AccountDeletionStatus:
         avatar_filename=user.avatar_filename,
     )
     user.is_active = False
+    await revoke_all_sessions(db, user)
     await db.execute(
         delete(AccountDeletionChallenge).where(
             AccountDeletionChallenge.user_id == user.id

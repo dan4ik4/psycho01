@@ -1,4 +1,5 @@
 from .user import User
+from .auth_session import AuthSession
 from .account_deletion import AccountDeletion, AccountDeletionChallenge, AccountDeletionNotice
 from .pending_registration import PendingRegistration
 from .psychologist_rating import PsychologistRating

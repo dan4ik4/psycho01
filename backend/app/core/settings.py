@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     AUTH_CONFIRM_RATE_LIMIT: str = "10/minute"
     AUTH_RESEND_RATE_LIMIT: str = "3/minute"
     AUTH_LOGIN_RATE_LIMIT: str = "5/minute"
+    AUTH_REFRESH_RATE_LIMIT: str = "30/minute"
+    AUTH_ACCESS_TTL_SECONDS: int = Field(default=86400, ge=60)
+    AUTH_REFRESH_TTL_DAYS: int = Field(default=30, ge=1, le=365)
     AUTH_FORGOT_PASSWORD_IP_RATE_LIMIT: str = "10/minute"
     AUTH_FORGOT_PASSWORD_EMAIL_RATE_LIMIT: str = "3/hour"
 

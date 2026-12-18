@@ -10,6 +10,9 @@ from app.db.base import Base
 class User(SQLAlchemyBaseUserTableUUID, Base):
     __tablename__ = "users"
 
+    # Pre-migration JWTs carry no session ID. Retire them on logout or reset.
+    legacy_tokens_revoked: Mapped[bool] = mapped_column(server_default="false")
+
     avatar_filename: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     @property

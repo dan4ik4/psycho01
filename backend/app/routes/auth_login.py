@@ -1,22 +1,24 @@
-import uuid
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
-from fastapi_users.authentication import Strategy
 from fastapi_users.router.common import ErrorModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.deps import UserManager, auth_backend, fastapi_users, get_user_manager
+from app.auth.deps import UserManager, bearer_transport, get_user_manager
 from app.core.errors import LoginError
 from app.core.rate_limiter import limiter
 from app.core.settings import settings
-from app.models.user import User
-
+from app.db.deps import get_db
+from app.schemas.auth import RefreshRequest, TokenPair
+from app.services.auth_session import (
+    end_session,
+    resolve_access,
+    rotate_session,
+    start_session,
+)
 
 router = APIRouter(prefix="/auth/jwt", tags=["auth"])
-
-get_current_user_token = fastapi_users.authenticator.current_user_token(
-    active=True,
-)
 
 login_responses = {
     status.HTTP_400_BAD_REQUEST: {
@@ -43,66 +45,77 @@ login_responses = {
     status.HTTP_429_TOO_MANY_REQUESTS: {
         "description": "Too many login attempts",
     },
-    **auth_backend.transport.get_openapi_login_responses_success(),
 }
 
 logout_responses = {
     status.HTTP_401_UNAUTHORIZED: {
         "description": "Missing token or inactive user",
     },
-    **auth_backend.transport.get_openapi_logout_responses_success(),
 }
+
+
+def no_cache(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
 
 
 @router.post(
     "/login",
     name="auth:jwt.login",
     responses=login_responses,
+    response_model=TokenPair,
 )
 @limiter.limit(settings.AUTH_LOGIN_RATE_LIMIT)
 async def login(
     request: Request,
-    credentials: OAuth2PasswordRequestForm = Depends(),
-    user_manager: UserManager = Depends(get_user_manager),
-    strategy: Strategy[User, uuid.UUID] = Depends(
-        auth_backend.get_strategy,
-    ),
+    response: Response,
+    credentials: Annotated[OAuth2PasswordRequestForm, Depends()],
+    user_manager: Annotated[UserManager, Depends(get_user_manager)],
 ):
     user = await user_manager.authenticate_for_login(
         credentials.username, credentials.password
     )
 
-    response = await auth_backend.login(
-        strategy,
-        user,
-    )
+    pair = await start_session(user_manager.user_db.session, user)
+    no_cache(response)
+    await user_manager.on_after_login(user, request, response)
+    return pair
 
-    await user_manager.on_after_login(
-        user,
-        request,
-        response,
-    )
 
-    return response
+@router.post(
+    "/refresh",
+    name="auth:jwt.refresh",
+    response_model=TokenPair,
+    responses={
+        401: {"model": ErrorModel, "description": "INVALID_REFRESH_TOKEN"},
+        429: {"description": "Too many refresh attempts"},
+    },
+)
+@limiter.limit(settings.AUTH_REFRESH_RATE_LIMIT)
+async def refresh(
+    request: Request,
+    response: Response,
+    payload: RefreshRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Exchange a refresh token for a new pair without an access token."""
+    no_cache(response)
+    return await rotate_session(
+        db, payload.refresh_token.get_secret_value(), payload.request_id
+    )
 
 
 @router.post(
     "/logout",
     name="auth:jwt.logout",
+    status_code=status.HTTP_204_NO_CONTENT,
     responses=logout_responses,
 )
 async def logout(
-    user_token: tuple[User, str] = Depends(
-        get_current_user_token,
-    ),
-    strategy: Strategy[User, uuid.UUID] = Depends(
-        auth_backend.get_strategy,
-    ),
+    token: Annotated[str | None, Depends(bearer_transport.scheme)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    user, token = user_token
-
-    return await auth_backend.logout(
-        strategy,
-        user,
-        token,
-    )
+    identity = await resolve_access(db, token)
+    if not identity or not identity[0].is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+    await end_session(db, *identity)

@@ -1,5 +1,6 @@
 import uuid
 from html import escape
+from typing import Annotated
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import Depends, HTTPException, status
@@ -11,25 +12,27 @@ from fastapi_users.authentication import (
 )
 from fastapi_users.jwt import SecretType
 from fastapi_users.manager import BaseUserManager, UUIDIDMixin
-from fastapi_users_db_sqlalchemy import SQLAlchemyUserDatabase
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
+from app.auth.user_db import UserDatabase
 from app.core.email import normalize_email
 from app.core.errors import LoginError
 from app.core.mailer import send_email
 from app.core.settings import settings
 from app.db.deps import get_db
 from app.models.user import User
+from app.services.auth_session import ACCESS_AUDIENCE, resolve_access
 
 
 # -------- user db --------
-async def get_user_db(session: AsyncSession = Depends(get_db)):
-    yield SQLAlchemyUserDatabase(session, User)
+async def get_user_db(session: Annotated[AsyncSession, Depends(get_db)]):
+    yield UserDatabase(session, User)
 
 
 # -------- user manager --------
 class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
+    user_db: UserDatabase
     reset_password_token_secret: SecretType = settings.JWT_SECRET
     verification_token_secret: SecretType = settings.JWT_SECRET
 
@@ -47,8 +50,11 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
         )
         if not verified:
             raise LoginError(LoginError.BAD_PASSWORD)
+        if not await self.user_db.lock_credentials(user):
+            raise LoginError(LoginError.BAD_CREDENTIALS)
         if updated_hash is not None:
-            await self.user_db.update(user, {"hashed_password": updated_hash})
+            # A transparent rehash is not a password reset. Commit with the login.
+            user.hashed_password = updated_hash
 
         return user
 
@@ -82,7 +88,7 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
                 "<p>Чтобы сбросить пароль, нажмите кнопку ниже.</p>"
                 f'<p><a href="{reset_link_html}" '
                 'style="display:inline-block;padding:12px 20px;'
-                'background-color:#2f5b49;color:#fff;text-decoration:none;'
+                "background-color:#2f5b49;color:#fff;text-decoration:none;"
                 'font-weight:bold;border-radius:8px">'
                 "Сменить пароль в Oakle</a></p>"
                 "<p>Если кнопка не открывается, скопируйте ссылку:<br>"
@@ -102,7 +108,7 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
             )
 
 
-async def get_user_manager(user_db=Depends(get_user_db)):
+async def get_user_manager(user_db: Annotated[UserDatabase, Depends(get_user_db)]):
     yield UserManager(user_db)
 
 
@@ -110,8 +116,20 @@ async def get_user_manager(user_db=Depends(get_user_db)):
 bearer_transport = BearerTransport(tokenUrl="/api/v1/auth/jwt/login")
 
 
-def get_jwt_strategy() -> JWTStrategy:
-    return JWTStrategy(secret=settings.JWT_SECRET, lifetime_seconds=60 * 60 * 24)
+class SessionStrategy(JWTStrategy[User, uuid.UUID]):
+    async def read_token(
+        self, token: str | None, user_manager: UserManager
+    ) -> User | None:
+        identity = await resolve_access(user_manager.user_db.session, token)
+        return identity[0] if identity else None
+
+
+def get_jwt_strategy() -> SessionStrategy:
+    return SessionStrategy(
+        secret=settings.JWT_SECRET,
+        lifetime_seconds=settings.AUTH_ACCESS_TTL_SECONDS,
+        token_audience=[ACCESS_AUDIENCE],
+    )
 
 
 auth_backend = AuthenticationBackend(
@@ -130,7 +148,7 @@ fastapi_users = FastAPIUsers[User, uuid.UUID](
 current_active_user = fastapi_users.current_user(active=True)
 
 
-def require_psychologist(user: User = Depends(current_active_user)) -> User:
+def require_psychologist(user: Annotated[User, Depends(current_active_user)]) -> User:
     if not user.is_psychologist:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -140,7 +158,7 @@ def require_psychologist(user: User = Depends(current_active_user)) -> User:
 
 
 def require_superuser(
-    user: User = Depends(current_active_user),
+    user: Annotated[User, Depends(current_active_user)],
 ) -> User:
     if not user.is_superuser:
         raise HTTPException(

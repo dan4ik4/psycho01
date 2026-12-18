@@ -8,6 +8,13 @@ class LoginError(AppError):
     BAD_CREDENTIALS = "LOGIN_BAD_CREDENTIALS"
 
 
+class InvalidRefreshToken(AppError):
+    status_code = 401
+
+    def __init__(self):
+        super().__init__("INVALID_REFRESH_TOKEN")
+
+
 class ValidationError(AppError):
     status_code = 400
 
